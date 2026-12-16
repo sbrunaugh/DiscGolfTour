@@ -1,4 +1,5 @@
 using UnityEditor;
+using UnityEditor.Animations;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -13,6 +14,7 @@ namespace DiscGolfTour.Editor
         private const string SettingsDir = "Assets/Settings";
         private const string UrpAssetPath = "Assets/Settings/DiscGolfTour_URP.asset";
         private const string UrpRendererPath = "Assets/Settings/DiscGolfTour_Renderer.asset";
+        private const string ArmaturePath = "Assets/Starter Assets/Runtime/ThirdPersonController/Character/Models/Armature.fbx";
 
         [MenuItem("Disc Golf Tour/Create Greybox Scene (URP)")]
         public static void CreateSceneBatch()
@@ -28,11 +30,8 @@ namespace DiscGolfTour.Editor
             ground.transform.localScale = new Vector3(20f, 1f, 20f);
             SetUrpColor(ground, new Color(0.28f, 0.48f, 0.28f));
 
-            // Player capsule at the tee (0, 0, 0).
-            GameObject player = GameObject.CreatePrimitive(PrimitiveType.Capsule);
-            player.name = "Player";
-            player.transform.position = new Vector3(0f, 1f, 0f);
-            SetUrpColor(player, new Color(0.22f, 0.45f, 0.85f));
+            // Humanoid golfer at the tee (0, 0, 0), facing +Z.
+            GameObject player = CreatePlayerObject(out Animator playerAnimator);
 
             // Target marker 80m downrange.
             GameObject target = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
@@ -41,14 +40,18 @@ namespace DiscGolfTour.Editor
             target.transform.localScale = new Vector3(0.8f, 1f, 0.8f);
             SetUrpColor(target, new Color(0.9f, 0.25f, 0.2f));
 
-            // Disc cylinder + trail renderer.
+            // Disc cylinder + trail renderer (scaled up visually for readability).
             GameObject disc = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
             disc.name = "Disc";
             disc.transform.position = new Vector3(0f, 1.5f, 0f);
-            disc.transform.localScale = new Vector3(0.212f, 0.015f, 0.212f);
+            disc.transform.localScale = new Vector3(0.55f, 0.039f, 0.55f);
             SetUrpColor(disc, new Color(1f, 0.65f, 0.1f));
 
-            TrailRenderer trail = disc.AddComponent<TrailRenderer>();
+            GameObject trailObj = new GameObject("DiscTrail");
+            trailObj.transform.SetParent(disc.transform, false);
+            trailObj.layer = FollowCamController.HiddenTrailLayer;
+
+            TrailRenderer trail = trailObj.AddComponent<TrailRenderer>();
             trail.time = 8f;
             trail.startWidth = 0.12f;
             trail.endWidth = 0.02f;
@@ -61,6 +64,11 @@ namespace DiscGolfTour.Editor
                 trail.sharedMaterial = trailMat;
             }
 
+            // Follow-cam in the bottom-right corner.
+            GameObject followCamObj = new GameObject("FollowCam");
+            followCamObj.AddComponent<Camera>();
+            FollowCamController followCam = followCamObj.AddComponent<FollowCamController>();
+
             // Throw controller on a dedicated Tee object at (0, 0, 0).
             GameObject tee = new GameObject("TeeController");
             tee.transform.position = Vector3.zero;
@@ -69,14 +77,17 @@ namespace DiscGolfTour.Editor
             SerializedObject so = new SerializedObject(controller);
             so.FindProperty("discVisual").objectReferenceValue = disc.transform;
             so.FindProperty("trailRenderer").objectReferenceValue = trail;
+            so.FindProperty("followCam").objectReferenceValue = followCam;
+            so.FindProperty("playerTransform").objectReferenceValue = player.transform;
+            so.FindProperty("playerAnimator").objectReferenceValue = playerAnimator;
             so.ApplyModifiedPropertiesWithoutUndo();
 
-            // Position Main Camera behind and slightly above the tee looking downrange.
+            // Position Main Camera close behind the golfer (PGA-style third-person framing) keeping natural FOV depth.
             Camera mainCam = Camera.main;
             if (mainCam != null)
             {
-                mainCam.transform.position = new Vector3(0f, 4.5f, -7f);
-                mainCam.transform.rotation = Quaternion.Euler(12f, 0f, 0f);
+                mainCam.transform.position = new Vector3(0f, 2.15f, -3.1f);
+                mainCam.transform.rotation = Quaternion.Euler(9f, 0f, 0f);
             }
 
             if (!AssetDatabase.IsValidFolder("Assets/Scenes"))
@@ -136,6 +147,38 @@ namespace DiscGolfTour.Editor
             Material mat = new Material(shader);
             mat.color = color;
             renderer.sharedMaterial = mat;
+        }
+
+        private static GameObject CreatePlayerObject(out Animator playerAnimator)
+        {
+            GameObject armaturePrefab = AssetDatabase.LoadAssetAtPath<GameObject>(ArmaturePath);
+            if (armaturePrefab != null)
+            {
+                GameObject instance = (GameObject)PrefabUtility.InstantiatePrefab(armaturePrefab);
+                instance.name = "Player";
+                instance.transform.position = Vector3.zero;
+                instance.transform.rotation = Quaternion.identity;
+
+                playerAnimator = instance.GetComponentInChildren<Animator>();
+                if (playerAnimator != null)
+                {
+                    playerAnimator.runtimeAnimatorController = RhbhAnimationBuilder.BuildAnimatorAndThrowClip();
+                    playerAnimator.applyRootMotion = false;
+                    if (playerAnimator.GetComponent<GolferAnimationEvents>() == null)
+                    {
+                        playerAnimator.gameObject.AddComponent<GolferAnimationEvents>();
+                    }
+                }
+
+                return instance;
+            }
+
+            GameObject fallback = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+            fallback.name = "Player";
+            fallback.transform.position = new Vector3(0f, 1f, 0f);
+            SetUrpColor(fallback, new Color(0.22f, 0.45f, 0.85f));
+            playerAnimator = null;
+            return fallback;
         }
     }
 }
