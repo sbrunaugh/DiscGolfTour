@@ -9,7 +9,7 @@ namespace DiscGolfTour
 {
     /// <summary>
     /// Greybox test controller that calls <see cref="FlightSimulator.CalculateLaunch"/>
-    /// and plays back the resulting flight line on a disc visual.
+    /// and plays back the resulting flight line on a disc visual, with a temporary OnGUI switchboard.
     /// </summary>
     public class ThrowTestController : MonoBehaviour
     {
@@ -38,6 +38,11 @@ namespace DiscGolfTour
         private int _currentIndex;
         private float _flightElapsedSec;
         private bool _isFlying;
+
+        private float _lastDistanceM;
+        private float _lastLateralM;
+        private float _lastApexM;
+        private float _lastFlightTimeSec;
 
         private void Start()
         {
@@ -91,6 +96,59 @@ namespace DiscGolfTour
             }
         }
 
+        private void OnGUI()
+        {
+            const float panelWidth = 310f;
+            GUILayout.BeginArea(new Rect(12f, 12f, panelWidth, Screen.height - 24f), GUI.skin.box);
+            GUILayout.Label("<b>Disc Golf Tour - Temp Switchboard</b>");
+
+            GUILayout.Space(4f);
+            GUILayout.Label("<b>Disc Numbers</b>");
+            speed = DrawSlider("Speed", speed, 1f, 14f, "0.0");
+            glide = DrawSlider("Glide", glide, 1f, 7f, "0.0");
+            turn = DrawSlider("Turn", turn, -5f, 1f, "0.0");
+            fade = DrawSlider("Fade", fade, 0f, 5f, "0.0");
+
+            GUILayout.Space(6f);
+            GUILayout.Label("<b>Throw</b>");
+            aimYawDeg = DrawSlider("Aim Yaw (deg)", aimYawDeg, -45f, 45f, "0.0");
+            launchAngleDeg = DrawSlider("Launch (deg)", launchAngleDeg, -10f, 45f, "0.0");
+            hyzerAngleDeg = DrawSlider("Hyzer (deg)", hyzerAngleDeg, -45f, 45f, "0.0");
+            noseAngleDeg = DrawSlider("Nose (deg)", noseAngleDeg, -20f, 20f, "0.0");
+            throwSpeedMps = DrawSlider("Power (m/s)", throwSpeedMps, 5f, 40f, "0.0");
+            spinRateRadPerSec = DrawSlider("Spin (rad/s)", spinRateRadPerSec, -150f, 150f, "0");
+
+            GUILayout.Space(8f);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("Throw (Space)", GUILayout.Height(28f)))
+            {
+                Launch();
+            }
+            if (GUILayout.Button("Reset (R)", GUILayout.Height(28f)))
+            {
+                ResetDisc();
+            }
+            GUILayout.EndHorizontal();
+
+            if (_flightLine != null && _flightLine.Count > 0)
+            {
+                GUILayout.Space(6f);
+                GUILayout.Label($"Distance: {_lastDistanceM:0.0} m | Lateral: {_lastLateralM:+0.0;-0.0;0.0} m");
+                GUILayout.Label($"Apex: {_lastApexM:0.0} m | Time: {_lastFlightTimeSec:0.00} s");
+            }
+
+            GUILayout.EndArea();
+        }
+
+        private static float DrawSlider(string label, float value, float min, float max, string format)
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label($"{label}: {value.ToString(format)}", GUILayout.Width(135f));
+            float next = GUILayout.HorizontalSlider(value, min, max);
+            GUILayout.EndHorizontal();
+            return next;
+        }
+
         public void Launch()
         {
             var disc = new DiscProperties(speed, glide, turn, fade, massKg, diameterM);
@@ -109,6 +167,8 @@ namespace DiscGolfTour
             _currentIndex = 0;
             _flightElapsedSec = 0f;
             _isFlying = _flightLine.Count > 1;
+
+            ComputeFlightSummary();
 
             if (trailRenderer != null)
             {
@@ -139,6 +199,30 @@ namespace DiscGolfTour
             {
                 discVisual.SetPositionAndRotation(transform.position + releaseOffset, Quaternion.identity);
             }
+        }
+
+        private void ComputeFlightSummary()
+        {
+            if (_flightLine == null || _flightLine.Count == 0)
+            {
+                return;
+            }
+
+            FlightPoint last = _flightLine[_flightLine.Count - 1];
+            _lastDistanceM = last.State.Position.Z;
+            _lastLateralM = last.State.Position.X;
+            _lastFlightTimeSec = last.TimeSec;
+
+            float apex = float.MinValue;
+            for (int i = 0; i < _flightLine.Count; i++)
+            {
+                if (_flightLine[i].State.Position.Y > apex)
+                {
+                    apex = _flightLine[i].State.Position.Y;
+                }
+            }
+
+            _lastApexM = apex;
         }
 
         private void ApplyState(DiscState state)
