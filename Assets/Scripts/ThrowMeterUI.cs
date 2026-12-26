@@ -46,6 +46,7 @@ namespace DiscGolfTour
         private Texture2D _circleTex;
 
         private MeterStage _stage = MeterStage.Idle;
+        private bool _isPuttMode;
         private float _intendedHyzerDeg;
         private ThrowErrorModel.MeterDifficultyParams _diff;
         private float _stageTime;
@@ -74,6 +75,7 @@ namespace DiscGolfTour
             EnsureReferences();
             EnsureTextures();
 
+            _isPuttMode = false;
             _stage = MeterStage.Idle;
             _intendedHyzerDeg = intendedHyzerDeg;
             _diff = diff;
@@ -83,6 +85,11 @@ namespace DiscGolfTour
             if (canvasGroup != null)
             {
                 canvasGroup.alpha = 0.78f;
+            }
+
+            if (targetSlotRoot != null)
+            {
+                targetSlotRoot.gameObject.SetActive(true);
             }
 
             ApplyTargetSlotVisuals();
@@ -96,11 +103,59 @@ namespace DiscGolfTour
             SetStage2VisualsVisible(false);
         }
 
+        public void ConfigurePreThrowPutt(float intendedHyzerDeg, ThrowErrorModel.MeterDifficultyParams diff)
+        {
+            EnsureReferences();
+            EnsureTextures();
+
+            _isPuttMode = true;
+            _stage = MeterStage.Idle;
+            _intendedHyzerDeg = intendedHyzerDeg;
+            _lockedTiltDeg = intendedHyzerDeg;
+            _diff = diff;
+            _currentTiltDeg = intendedHyzerDeg;
+            _currentPuckNorm = 0f;
+
+            if (canvasGroup != null)
+            {
+                canvasGroup.alpha = 0.78f;
+            }
+
+            if (targetSlotRoot != null)
+            {
+                targetSlotRoot.gameObject.SetActive(false);
+            }
+
+            ApplyBarRotation(intendedHyzerDeg);
+
+            if (seeSawBarFill != null)
+            {
+                seeSawBarFill.color = new Color(0.86f, 0.92f, 0.96f, 0.78f);
+            }
+
+            SetStage2VisualsVisible(true);
+
+            if (timingSweetZone != null)
+            {
+                Vector2 sz = timingSweetZone.sizeDelta;
+                sz.x = Mathf.Max(16f, (TrackHalfSpanPx * 2f) * _diff.TimingSweetSpotHalfNorm);
+                timingSweetZone.sizeDelta = sz;
+            }
+
+            if (releasePuckImage != null)
+            {
+                releasePuckImage.color = new Color(1f, 1f, 1f, 0.85f);
+            }
+
+            ApplyPuckPosition(0f);
+        }
+
         public void BeginStage1SeeSaw(float intendedHyzerDeg, ThrowErrorModel.MeterDifficultyParams diff)
         {
             EnsureReferences();
             EnsureTextures();
 
+            _isPuttMode = false;
             _stage = MeterStage.SeeSaw;
             _intendedHyzerDeg = intendedHyzerDeg;
             _diff = diff;
@@ -112,6 +167,11 @@ namespace DiscGolfTour
                 canvasGroup.alpha = 1.0f;
             }
 
+            if (targetSlotRoot != null)
+            {
+                targetSlotRoot.gameObject.SetActive(true);
+            }
+
             ApplyTargetSlotVisuals();
             ApplyBarRotation(_currentTiltDeg);
 
@@ -121,6 +181,53 @@ namespace DiscGolfTour
             }
 
             SetStage2VisualsVisible(false);
+        }
+
+        public void BeginPuttTiming(float intendedHyzerDeg, ThrowErrorModel.MeterDifficultyParams diff)
+        {
+            EnsureReferences();
+            EnsureTextures();
+
+            _isPuttMode = true;
+            _stage = MeterStage.Timing;
+            _intendedHyzerDeg = intendedHyzerDeg;
+            _lockedTiltDeg = intendedHyzerDeg;
+            _diff = diff;
+            _puckPhase = -Mathf.PI * 0.5f;
+            _currentPuckNorm = -1.0f;
+
+            if (canvasGroup != null)
+            {
+                canvasGroup.alpha = 1.0f;
+            }
+
+            if (targetSlotRoot != null)
+            {
+                targetSlotRoot.gameObject.SetActive(false);
+            }
+
+            ApplyBarRotation(_lockedTiltDeg);
+
+            if (seeSawBarFill != null)
+            {
+                seeSawBarFill.color = new Color(0.82f, 0.96f, 0.90f, 0.96f);
+            }
+
+            SetStage2VisualsVisible(true);
+
+            if (timingSweetZone != null)
+            {
+                Vector2 sz = timingSweetZone.sizeDelta;
+                sz.x = Mathf.Max(16f, (TrackHalfSpanPx * 2f) * _diff.TimingSweetSpotHalfNorm);
+                timingSweetZone.sizeDelta = sz;
+            }
+
+            if (releasePuckImage != null)
+            {
+                releasePuckImage.color = Color.white;
+            }
+
+            ApplyPuckPosition(_currentPuckNorm);
         }
 
         public float LockStage1AndBeginStage2()
@@ -169,7 +276,13 @@ namespace DiscGolfTour
 
             if (releasePuckImage != null)
             {
-                if (hitHyzer && hitTiming)
+                if (_isPuttMode)
+                {
+                    releasePuckImage.color = hitTiming
+                        ? new Color(0.65f, 1.0f, 0.78f, 1f)
+                        : new Color(1.0f, 0.42f, 0.36f, 1f);
+                }
+                else if (hitHyzer && hitTiming)
                 {
                     releasePuckImage.color = new Color(0.65f, 1.0f, 0.78f, 1f);
                 }
@@ -226,19 +339,23 @@ namespace DiscGolfTour
 
         private void ApplyTargetSlotVisuals()
         {
+            float centerVisualDeg = MapVisualBarAngleDeg(_intendedHyzerDeg);
+            float upperVisualDeg = MapVisualBarAngleDeg(_intendedHyzerDeg + _diff.HyzerSweetSpotHalfDeg);
+            float lowerVisualDeg = MapVisualBarAngleDeg(_intendedHyzerDeg - _diff.HyzerSweetSpotHalfDeg);
+
             if (targetSlotRoot != null)
             {
-                targetSlotRoot.localEulerAngles = new Vector3(0f, 0f, _intendedHyzerDeg);
+                targetSlotRoot.localEulerAngles = new Vector3(0f, 0f, centerVisualDeg);
             }
 
             if (targetUpperGuide != null)
             {
-                targetUpperGuide.localEulerAngles = new Vector3(0f, 0f, _diff.HyzerSweetSpotHalfDeg);
+                targetUpperGuide.localEulerAngles = new Vector3(0f, 0f, upperVisualDeg - centerVisualDeg);
             }
 
             if (targetLowerGuide != null)
             {
-                targetLowerGuide.localEulerAngles = new Vector3(0f, 0f, -_diff.HyzerSweetSpotHalfDeg);
+                targetLowerGuide.localEulerAngles = new Vector3(0f, 0f, lowerVisualDeg - centerVisualDeg);
             }
 
             if (targetCenterFill != null)
@@ -254,8 +371,22 @@ namespace DiscGolfTour
         {
             if (seeSawBarRoot != null)
             {
-                seeSawBarRoot.localEulerAngles = new Vector3(0f, 0f, deg);
+                seeSawBarRoot.localEulerAngles = new Vector3(0f, 0f, MapVisualBarAngleDeg(deg));
             }
+        }
+
+        private static float MapVisualBarAngleDeg(float deg)
+        {
+            float abs = Mathf.Abs(deg);
+            if (abs <= 35f)
+            {
+                return deg;
+            }
+
+            float sign = Mathf.Sign(deg);
+            float extra = abs - 35f;
+            float compressed = 35f + 22f * (float)System.Math.Tanh(extra / 38f);
+            return sign * compressed;
         }
 
         private void ApplyPuckPosition(float norm)

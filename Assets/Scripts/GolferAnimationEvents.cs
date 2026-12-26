@@ -12,8 +12,8 @@ namespace DiscGolfTour
         public event Action ThrowReleaseReached;
 
         /// <summary>
-        /// Invoked by the <c>OnThrowRelease</c> <see cref="AnimationEvent"/> on the RHBH throw clip
-        /// at the release keyframe (while the follow-through animation continues).
+        /// Invoked by the <c>OnThrowRelease</c> <see cref="AnimationEvent"/> on the RHBH throw
+        /// and putt clips at the release keyframe (while the follow-through animation continues).
         /// </summary>
         public void OnThrowRelease()
         {

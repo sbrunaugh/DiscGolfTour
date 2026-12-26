@@ -57,101 +57,126 @@ namespace DiscGolfTour
             DestroyArchetypes();
         }
 
-        public void GenerateSidelinePlacements(float fairwayHalfWidth = FairwayContour.DefaultHalfWidth, int layoutSeed = 1337)
+        public void GenerateSidelinePlacements(float fairwayHalfWidth = 10.5f, int layoutSeed = 1337)
+        {
+            GenerateForActiveHole();
+        }
+
+        public void GenerateForActiveHole()
         {
             EnsureArchetypes();
             placements.Clear();
 
+            CourseHoleDefinition hole = FairwayContour.ActiveHole;
+            TreeLayoutConfig config = hole.TreeLayout;
+            if (config == null)
+            {
+                return;
+            }
+
             IReadOnlyList<FairwayContour.CenterlineSample> samples = FairwayContour.Samples;
-            uint rngState = unchecked((uint)layoutSeed * 747796405u + 2891336453u);
+            uint rngState = unchecked((uint)config.LayoutSeed * 747796405u + 2891336453u);
 
-            // 1. Curved Left & Right Sidelines (Row 1 inner rough, Row 2 outer woods)
-            GenerateSidelineRow(samples, ref rngState, arcIntervalM: 6.8f, offsetMin: 5.2f, offsetMax: 8.5f, requiredSd: -4.8f, minSpacing: 4.8f, pineProb: 0.62f, scaleMin: 0.88f, scaleMax: 1.18f);
-            GenerateSidelineRow(samples, ref rngState, arcIntervalM: 9.0f, offsetMin: 13.0f, offsetMax: 24.0f, requiredSd: -10.5f, minSpacing: 4.8f, pineProb: 0.65f, scaleMin: 0.92f, scaleMax: 1.24f);
-
-            // 2. Dense Inside-Corner Sightline-Blocker Grove (Dogleg Elbow Woods)
-            for (float z = 16f; z <= 106f; z += 7.2f)
+            // 1. Curved Left & Right Sidelines
+            if (config.SidelineRows != null)
             {
-                for (float x = 10f; x <= 58f; x += 7.2f)
+                for (int r = 0; r < config.SidelineRows.Length; r++)
                 {
-                    float px = x + NextRange(ref rngState, -2.2f, 2.2f);
-                    float pz = z + NextRange(ref rngState, -2.2f, 2.2f);
-                    TryAddTree(
-                        new Vector2(px, pz),
-                        requiredSd: -4.6f,
-                        minSpacing: 5.2f,
-                        pineProb: 0.72f,
-                        scaleMin: 0.95f,
-                        scaleMax: 1.28f,
-                        ref rngState);
+                    SidelineRowSpec row = config.SidelineRows[r];
+                    GenerateSidelineRow(
+                        samples,
+                        ref rngState,
+                        arcIntervalM: row.ArcIntervalM,
+                        offsetMin: row.OffsetMin,
+                        offsetMax: row.OffsetMax,
+                        requiredSd: row.RequiredSd,
+                        minSpacing: row.MinSpacing,
+                        pineProb: row.PineProb,
+                        scaleMin: row.ScaleMin,
+                        scaleMax: row.ScaleMax);
                 }
             }
 
-            // Sentinel trees hugging the inside dogleg elbow to block tee-to-basket sightline
-            Vector2[] sentinels =
+            // 2. Woodland Groves (inside-corner blockers & landing-zone backstops)
+            if (config.Groves != null)
             {
-                new Vector2(12.5f, 48f),
-                new Vector2(15.0f, 60f),
-                new Vector2(17.5f, 72f),
-                new Vector2(21.0f, 84f)
-            };
-
-            for (int i = 0; i < sentinels.Length; i++)
-            {
-                Vector2 candidate = sentinels[i];
-                for (int step = 0; step < 12; step++)
+                for (int g = 0; g < config.Groves.Length; g++)
                 {
-                    float sd = FairwayContour.SignedDistanceToBoundary(candidate.x, candidate.y);
-                    if (sd <= -4.6f && sd >= -6.5f)
+                    TreeGroveSpec grove = config.Groves[g];
+                    for (float z = grove.MinZ; z <= grove.MaxZ; z += grove.Step)
                     {
-                        TryAddTree(candidate, requiredSd: -4.6f, minSpacing: 4.6f, pineProb: 0.85f, scaleMin: 1.05f, scaleMax: 1.28f, ref rngState);
-                        break;
+                        for (float x = grove.MinX; x <= grove.MaxX; x += grove.Step)
+                        {
+                            float px = x + NextRange(ref rngState, -grove.Jitter, grove.Jitter);
+                            float pz = z + NextRange(ref rngState, -grove.Jitter, grove.Jitter);
+                            TryAddTree(
+                                new Vector2(px, pz),
+                                requiredSd: grove.RequiredSd,
+                                minSpacing: grove.MinSpacing,
+                                pineProb: grove.PineProb,
+                                scaleMin: grove.ScaleMin,
+                                scaleMax: grove.ScaleMax,
+                                ref rngState);
+                        }
                     }
-
-                    candidate.x += 1.0f;
-                    candidate.y -= 0.4f;
                 }
             }
 
-            // 3. Landing-Zone Backstop Woods (punishes blasting straight past the elbow)
-            for (float z = 94f; z <= 122f; z += 8.5f)
+            // 3. Sentinel trees hugging inside dogleg elbows
+            if (config.Sentinels != null)
             {
-                for (float x = -24f; x <= 22f; x += 8.5f)
+                for (int i = 0; i < config.Sentinels.Length; i++)
                 {
-                    float px = x + NextRange(ref rngState, -2.3f, 2.3f);
-                    float pz = z + NextRange(ref rngState, -2.3f, 2.3f);
-                    TryAddTree(
-                        new Vector2(px, pz),
-                        requiredSd: -5.2f,
-                        minSpacing: 5.2f,
-                        pineProb: 0.65f,
-                        scaleMin: 0.94f,
-                        scaleMax: 1.25f,
-                        ref rngState);
+                    TreeSentinelSpec sentinel = config.Sentinels[i];
+                    Vector2 candidate = sentinel.StartXZ;
+                    for (int step = 0; step < 12; step++)
+                    {
+                        float sd = FairwayContour.SignedDistanceToBoundary(candidate.x, candidate.y);
+                        if (sd <= sentinel.RequiredSdMax && sd >= sentinel.RequiredSdMin)
+                        {
+                            TryAddTree(
+                                candidate,
+                                requiredSd: sentinel.RequiredSdMax,
+                                minSpacing: sentinel.MinSpacing,
+                                pineProb: sentinel.PineProb,
+                                scaleMin: sentinel.ScaleMin,
+                                scaleMax: sentinel.ScaleMax,
+                                ref rngState);
+                            break;
+                        }
+
+                        candidate += sentinel.StepDirXZ;
+                    }
                 }
             }
 
             // 4. Green Backdrop Woods behind/around the basket
+            GreenBackdropSpec backdrop = config.GreenBackdrop;
             Vector2 basketXZ = FairwayContour.BasketPositionXZ;
             for (int ring = 0; ring < 2; ring++)
             {
-                float rMin = ring == 0 ? 17f : 24f;
-                float rMax = ring == 0 ? 22f : 32f;
-                int count = ring == 0 ? 10 : 12;
+                float rMin = ring == 0 ? backdrop.Ring0MinR : backdrop.Ring1MinR;
+                float rMax = ring == 0 ? backdrop.Ring0MaxR : backdrop.Ring1MaxR;
+                int count = ring == 0 ? backdrop.Ring0Count : backdrop.Ring1Count;
+                if (count <= 0)
+                {
+                    continue;
+                }
 
                 for (int i = 0; i < count; i++)
                 {
-                    float angleDeg = Mathf.Lerp(-80f, 155f, i / (float)(count - 1)) + NextRange(ref rngState, -7f, 7f);
+                    float t = count > 1 ? i / (float)(count - 1) : 0.5f;
+                    float angleDeg = Mathf.Lerp(backdrop.AngleStartDeg, backdrop.AngleEndDeg, t) + NextRange(ref rngState, -7f, 7f);
                     float rad = angleDeg * Mathf.Deg2Rad;
                     float dist = NextRange(ref rngState, rMin, rMax);
                     Vector2 pos = basketXZ + new Vector2(Mathf.Sin(rad), Mathf.Cos(rad)) * dist;
                     TryAddTree(
                         pos,
-                        requiredSd: -5.0f,
-                        minSpacing: 5.0f,
-                        pineProb: 0.62f,
-                        scaleMin: 0.92f,
-                        scaleMax: 1.24f,
+                        requiredSd: backdrop.RequiredSd,
+                        minSpacing: backdrop.MinSpacing,
+                        pineProb: backdrop.PineProb,
+                        scaleMin: backdrop.ScaleMin,
+                        scaleMax: backdrop.ScaleMax,
                         ref rngState);
                 }
             }
@@ -222,6 +247,11 @@ namespace DiscGolfTour
             }
 
             if (FairwayContour.SignedDistanceToBoundary(candidateXZ.x, candidateXZ.y) > requiredSd)
+            {
+                return;
+            }
+
+            if (FairwayContour.HasWater && FairwayContour.EvaluateWaterSignedDistance(candidateXZ.x, candidateXZ.y) > -3.2f)
             {
                 return;
             }

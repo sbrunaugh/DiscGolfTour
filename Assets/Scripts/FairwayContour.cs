@@ -4,7 +4,7 @@ using UnityEngine;
 namespace DiscGolfTour
 {
     /// <summary>
-    /// Shared data-driven contour for Hole 1 (Par 4 Dogleg Right) so the 3D mowed turf/grass,
+    /// Shared data-driven contour for the active hole so the 3D mowed turf/grass,
     /// course trees, golfer initial aim, and top-right 2D minimap outline stay 1:1 synchronized.
     /// </summary>
     public static class FairwayContour
@@ -23,59 +23,76 @@ namespace DiscGolfTour
             public float SignedDistance;
             public float ProgressM;
             public float DistToBasketM;
+            public float WaterSignedDistance;
         }
 
-        private readonly struct ControlPoint
+        private struct StreamSample
         {
-            public readonly Vector2 PositionXZ;
-            public readonly float HalfWidthM;
-
-            public ControlPoint(float x, float z, float halfWidthM)
-            {
-                PositionXZ = new Vector2(x, z);
-                HalfWidthM = halfWidthM;
-            }
+            public Vector2 PositionXZ;
+            public float HalfWidthM;
         }
 
-        public const int HolePar = 4;
-        public static readonly Vector2 TeePositionXZ = new Vector2(0f, 0f);
-        public const float TeeAimYawDeg = 0f;
-        public static readonly Vector2 LandingZoneXZ = new Vector2(0f, 78f);
-        public static readonly Vector2 BasketPositionXZ = new Vector2(58f, 128f);
+        public const int BoundarySegments = 144;
+        private const int StreamSegments = 64;
+        private const int MaskResolution = 512;
 
-        public const float DefaultHalfWidth = 10.5f;
-        public const float GreenRadiusM = 12.5f;
-        public const float Circle1RadiusM = 10.0f;
-
-        public const float WorldMinX = -32f;
-        public const float WorldMaxX = 88f;
-        public const float WorldMinZ = -14f;
-        public const float WorldMaxZ = 158f;
-
-        public const float MaskMinX = -60f;
-        public const float MaskMaxX = 120f;
-        public const float MaskMinZ = -32f;
-        public const float MaskMaxZ = 188f;
-
-        public const int BoundarySegments = 96;
-        private const int MaskResolution = 384;
-        private const float Leg1AimSwitchProgressM = 56f;
-
-        private static readonly ControlPoint[] ControlPoints =
-        {
-            new ControlPoint(0f, -4.0f, 6.0f),
-            new ControlPoint(0f, 4.0f, 7.5f),
-            new ControlPoint(-2.5f, 34.0f, 9.5f),
-            new ControlPoint(0.5f, 76.0f, 12.5f),
-            new ControlPoint(24.0f, 102.0f, 9.8f),
-            new ControlPoint(58.0f, 128.0f, 12.5f)
-        };
-
+        private static int _activeHoleIndex;
+        private static int _revision = 1;
         private static CenterlineSample[] _samples;
+        private static StreamSample[] _streamSamples;
         private static float _centerlineLengthM;
         private static float _teeArcLengthM;
         private static Texture2D _sharedMaskTex;
+        private static Texture2D _sharedWaterTex;
         private static FairwaySample[] _bakedGrid;
+
+        public static int ActiveHoleIndex => _activeHoleIndex;
+        public static CourseHoleDefinition ActiveHole => CourseHoleCatalog.GetHole(_activeHoleIndex);
+        public static int Revision => _revision;
+
+        public static int HoleNumber => ActiveHole.HoleNumber;
+        public static int HolePar => ActiveHole.Par;
+        public static Vector2 TeePositionXZ => ActiveHole.TeePositionXZ;
+        public static float TeeAimYawDeg => ActiveHole.TeeAimYawDeg;
+        public static Vector2 BasketPositionXZ => ActiveHole.BasketPositionXZ;
+
+        public static float DefaultHalfWidth => ActiveHole.DefaultHalfWidth;
+        public static float GreenRadiusM => ActiveHole.GreenRadiusM;
+        public static float Circle1RadiusM => ActiveHole.Circle1RadiusM;
+        public static bool HasWater => ActiveHole.WaterLayout != null;
+        public static float ObLineOffsetM => ActiveHole.WaterLayout != null ? ActiveHole.WaterLayout.ObLineOffsetM : 0.55f;
+
+        public static float WorldMinX => ActiveHole.WorldMinX;
+        public static float WorldMaxX => ActiveHole.WorldMaxX;
+        public static float WorldMinZ => ActiveHole.WorldMinZ;
+        public static float WorldMaxZ => ActiveHole.WorldMaxZ;
+
+        public static float MaskMinX => ActiveHole.MaskMinX;
+        public static float MaskMaxX => ActiveHole.MaskMaxX;
+        public static float MaskMinZ => ActiveHole.MaskMinZ;
+        public static float MaskMaxZ => ActiveHole.MaskMaxZ;
+
+        public static float PlayableMinX => ActiveHole.PlayableMinX;
+        public static float PlayableMaxX => ActiveHole.PlayableMaxX;
+        public static float PlayableMinZ => ActiveHole.PlayableMinZ;
+        public static float PlayableMaxZ => ActiveHole.PlayableMaxZ;
+
+        public static bool SetActiveHole(int holeIndex, bool forceRebuild = false)
+        {
+            int wrapped = CourseHoleCatalog.WrapHoleIndex(holeIndex);
+            if (!forceRebuild && wrapped == _activeHoleIndex && _samples != null)
+            {
+                return false;
+            }
+
+            _activeHoleIndex = wrapped;
+            _revision++;
+            _samples = null;
+            _streamSamples = null;
+            _bakedGrid = null;
+            EnsureGlobalShaderMap(forceRebuild: true);
+            return true;
+        }
 
         public static IReadOnlyList<CenterlineSample> Samples
         {
@@ -93,6 +110,62 @@ namespace DiscGolfTour
                 EnsureSamples();
                 return _centerlineLengthM;
             }
+        }
+
+        public static float EvaluateWaterSignedDistance(float worldX, float worldZ)
+        {
+            EnsureSamples();
+            WaterLayoutConfig cfg = ActiveHole.WaterLayout;
+            if (cfg == null)
+            {
+                return -100f;
+            }
+
+            Vector2 p = new Vector2(worldX, worldZ);
+            float waterSd = float.NegativeInfinity;
+
+            if (_streamSamples != null && _streamSamples.Length >= 2)
+            {
+                for (int i = 0; i < _streamSamples.Length - 1; i++)
+                {
+                    StreamSample a = _streamSamples[i];
+                    StreamSample b = _streamSamples[i + 1];
+                    Vector2 ab = b.PositionXZ - a.PositionXZ;
+                    float abSq = ab.sqrMagnitude;
+                    float u = abSq > 1e-8f
+                        ? Mathf.Clamp01(Vector2.Dot(p - a.PositionXZ, ab) / abSq)
+                        : 0f;
+
+                    Vector2 closest = Vector2.Lerp(a.PositionXZ, b.PositionXZ, u);
+                    float halfW = Mathf.Lerp(a.HalfWidthM, b.HalfWidthM, u);
+                    float segSd = halfW - Vector2.Distance(p, closest);
+                    if (segSd > waterSd)
+                    {
+                        waterSd = segSd;
+                    }
+                }
+            }
+
+            if (cfg.HasBasin)
+            {
+                float basinSd = EvaluateEllipseSignedDistance(p, cfg.BasinCenterXZ, cfg.BasinRadiiXZ);
+                waterSd = float.IsNegativeInfinity(waterSd)
+                    ? basinSd
+                    : SmoothMax(waterSd, basinSd, cfg.BasinSmoothBlendM);
+            }
+
+            if (float.IsNegativeInfinity(waterSd))
+            {
+                return -100f;
+            }
+
+            if (cfg.HasIsland)
+            {
+                float islandSd = EvaluateEllipseSignedDistance(p, cfg.IslandCenterXZ, cfg.IslandRadiiXZ);
+                waterSd = Mathf.Min(waterSd, -islandSd);
+            }
+
+            return waterSd;
         }
 
         public static FairwaySample EvaluatePoint(float worldX, float worldZ)
@@ -129,17 +202,29 @@ namespace DiscGolfTour
             if (greenSd > bestSd)
             {
                 bestSd = greenSd;
-                if (bestProgress < _centerlineLengthM * 0.75f)
+                if (HasWater)
+                {
+                    Vector2 holeDir = (BasketPositionXZ - TeePositionXZ).normalized;
+                    bestProgress = Vector2.Dot(p - TeePositionXZ, holeDir);
+                }
+                else if (bestProgress < _centerlineLengthM * 0.75f)
                 {
                     bestProgress = _centerlineLengthM;
                 }
+            }
+
+            float waterSd = EvaluateWaterSignedDistance(worldX, worldZ);
+            if (HasWater && waterSd > -0.60f)
+            {
+                bestSd = Mathf.Min(bestSd, -0.60f - waterSd);
             }
 
             return new FairwaySample
             {
                 SignedDistance = bestSd,
                 ProgressM = bestProgress,
-                DistToBasketM = distToBasket
+                DistToBasketM = distToBasket,
+                WaterSignedDistance = waterSd
             };
         }
 
@@ -152,7 +237,8 @@ namespace DiscGolfTour
                 {
                     SignedDistance = -25f,
                     ProgressM = worldZ,
-                    DistToBasketM = Vector2.Distance(new Vector2(worldX, worldZ), BasketPositionXZ)
+                    DistToBasketM = Vector2.Distance(new Vector2(worldX, worldZ), BasketPositionXZ),
+                    WaterSignedDistance = -100f
                 };
             }
 
@@ -182,12 +268,15 @@ namespace DiscGolfTour
             float pr1 = Mathf.Lerp(s01.ProgressM, s11.ProgressM, fx);
             float db0 = Mathf.Lerp(s00.DistToBasketM, s10.DistToBasketM, fx);
             float db1 = Mathf.Lerp(s01.DistToBasketM, s11.DistToBasketM, fx);
+            float w0 = Mathf.Lerp(s00.WaterSignedDistance, s10.WaterSignedDistance, fx);
+            float w1 = Mathf.Lerp(s01.WaterSignedDistance, s11.WaterSignedDistance, fx);
 
             return new FairwaySample
             {
                 SignedDistance = Mathf.Lerp(sd0, sd1, fz),
                 ProgressM = Mathf.Lerp(pr0, pr1, fz),
-                DistToBasketM = Mathf.Lerp(db0, db1, fz)
+                DistToBasketM = Mathf.Lerp(db0, db1, fz),
+                WaterSignedDistance = Mathf.Lerp(w0, w1, fz)
             };
         }
 
@@ -204,7 +293,20 @@ namespace DiscGolfTour
             }
 
             FairwaySample sample = EvaluatePoint(lieXZ.x, lieXZ.y);
-            Vector2 aimTarget = sample.ProgressM < Leg1AimSwitchProgressM ? LandingZoneXZ : targetXZ;
+            Vector2 aimTarget = targetXZ;
+            AimWaypoint[] waypoints = ActiveHole.AimWaypoints;
+            if (waypoints != null)
+            {
+                for (int i = 0; i < waypoints.Length; i++)
+                {
+                    if (sample.ProgressM < waypoints[i].SwitchProgressM)
+                    {
+                        aimTarget = waypoints[i].TargetXZ;
+                        break;
+                    }
+                }
+            }
+
             Vector2 delta = aimTarget - lieXZ;
             if (delta.sqrMagnitude <= 1e-4f)
             {
@@ -260,12 +362,25 @@ namespace DiscGolfTour
                 needsTexRebuild = true;
             }
 
+            if (_sharedWaterTex == null)
+            {
+                _sharedWaterTex = new Texture2D(MaskResolution, MaskResolution, TextureFormat.RHalf, false, true)
+                {
+                    name = "DgtWaterMap",
+                    filterMode = FilterMode.Bilinear,
+                    wrapMode = TextureWrapMode.Clamp,
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                needsTexRebuild = true;
+            }
+
             if (needsTexRebuild || _bakedGrid == null || _bakedGrid.Length != MaskResolution * MaskResolution)
             {
                 EnsureBakedGrid(forceRebuild || _bakedGrid == null || _bakedGrid.Length != MaskResolution * MaskResolution);
 
                 int totalCells = MaskResolution * MaskResolution;
                 Color[] pixels = new Color[totalCells];
+                Color[] waterPixels = new Color[totalCells];
                 for (int i = 0; i < totalCells; i++)
                 {
                     FairwaySample sample = _bakedGrid[i];
@@ -274,13 +389,20 @@ namespace DiscGolfTour
                         sample.ProgressM,
                         sample.DistToBasketM,
                         1.0f);
+                    waterPixels[i] = new Color(sample.WaterSignedDistance, 0f, 0f, 1.0f);
                 }
 
                 _sharedMaskTex.SetPixels(pixels);
                 _sharedMaskTex.Apply(false, false);
+
+                _sharedWaterTex.SetPixels(waterPixels);
+                _sharedWaterTex.Apply(false, false);
             }
 
             Shader.SetGlobalTexture("_DgtFairwayMap", _sharedMaskTex);
+            Shader.SetGlobalTexture("_DgtWaterMap", _sharedWaterTex);
+            Shader.SetGlobalFloat("_DgtHasWater", HasWater ? 1f : 0f);
+            Shader.SetGlobalFloat("_DgtObLineOffsetM", ObLineOffsetM);
             Shader.SetGlobalVector(
                 "_DgtFairwayBounds",
                 new Vector4(
@@ -297,12 +419,13 @@ namespace DiscGolfTour
                 return;
             }
 
+            FairwayControlPoint[] controlPoints = ActiveHole.ControlPoints;
             int sampleCount = BoundarySegments + 1;
             _samples = new CenterlineSample[sampleCount];
 
-            int segCount = ControlPoints.Length - 1;
+            int segCount = controlPoints.Length - 1;
             float cumulativeArc = 0f;
-            Vector2 prevPos = ControlPoints[0].PositionXZ;
+            Vector2 prevPos = controlPoints[0].PositionXZ;
             float closestTeeDistSq = float.MaxValue;
             _teeArcLengthM = 0f;
 
@@ -312,15 +435,15 @@ namespace DiscGolfTour
                 int segIdx = Mathf.Min(Mathf.FloorToInt(globalT), segCount - 1);
                 float localT = globalT - segIdx;
 
-                ControlPoint p0 = ControlPoints[Mathf.Max(0, segIdx - 1)];
-                ControlPoint p1 = ControlPoints[segIdx];
-                ControlPoint p2 = ControlPoints[segIdx + 1];
-                ControlPoint p3 = ControlPoints[Mathf.Min(ControlPoints.Length - 1, segIdx + 2)];
+                FairwayControlPoint p0 = controlPoints[Mathf.Max(0, segIdx - 1)];
+                FairwayControlPoint p1 = controlPoints[segIdx];
+                FairwayControlPoint p2 = controlPoints[segIdx + 1];
+                FairwayControlPoint p3 = controlPoints[Mathf.Min(controlPoints.Length - 1, segIdx + 2)];
 
                 Vector2 pos = CatmullRom(p0.PositionXZ, p1.PositionXZ, p2.PositionXZ, p3.PositionXZ, localT);
                 float halfW = Mathf.Clamp(
                     CatmullRomScalar(p0.HalfWidthM, p1.HalfWidthM, p2.HalfWidthM, p3.HalfWidthM, localT),
-                    5.0f,
+                    4.5f,
                     14.5f);
 
                 if (i > 0)
@@ -358,6 +481,73 @@ namespace DiscGolfTour
             }
 
             _centerlineLengthM = _samples[sampleCount - 1].ArcLengthM;
+            EnsureStreamSamples();
+        }
+
+        private static void EnsureStreamSamples()
+        {
+            WaterLayoutConfig cfg = ActiveHole.WaterLayout;
+            if (cfg == null || cfg.StreamPoints == null || cfg.StreamPoints.Length < 2)
+            {
+                _streamSamples = null;
+                return;
+            }
+
+            StreamControlPoint[] pts = cfg.StreamPoints;
+            int count = StreamSegments + 1;
+            _streamSamples = new StreamSample[count];
+            int segCount = pts.Length - 1;
+
+            for (int i = 0; i < count; i++)
+            {
+                float globalT = (i / (float)StreamSegments) * segCount;
+                int segIdx = Mathf.Min(Mathf.FloorToInt(globalT), segCount - 1);
+                float localT = globalT - segIdx;
+
+                StreamControlPoint p0 = pts[Mathf.Max(0, segIdx - 1)];
+                StreamControlPoint p1 = pts[segIdx];
+                StreamControlPoint p2 = pts[segIdx + 1];
+                StreamControlPoint p3 = pts[Mathf.Min(pts.Length - 1, segIdx + 2)];
+
+                Vector2 pos = CatmullRom(p0.PositionXZ, p1.PositionXZ, p2.PositionXZ, p3.PositionXZ, localT);
+                float halfW = Mathf.Max(2f, CatmullRomScalar(p0.HalfWidthM, p1.HalfWidthM, p2.HalfWidthM, p3.HalfWidthM, localT));
+
+                _streamSamples[i] = new StreamSample
+                {
+                    PositionXZ = pos,
+                    HalfWidthM = halfW
+                };
+            }
+        }
+
+        private static float EvaluateEllipseSignedDistance(Vector2 p, Vector2 center, Vector2 radii)
+        {
+            float rx = Mathf.Max(0.5f, radii.x);
+            float ry = Mathf.Max(0.5f, radii.y);
+            Vector2 d = p - center;
+            float nx = d.x / rx;
+            float ny = d.y / ry;
+            float k0 = Mathf.Sqrt(nx * nx + ny * ny);
+            if (k0 <= 1e-6f)
+            {
+                return Mathf.Min(rx, ry);
+            }
+
+            float gx = d.x / (rx * rx);
+            float gy = d.y / (ry * ry);
+            float k1 = Mathf.Sqrt(gx * gx + gy * gy);
+            return (1f - k0) * (k0 / k1);
+        }
+
+        private static float SmoothMax(float a, float b, float k)
+        {
+            if (k <= 1e-4f)
+            {
+                return Mathf.Max(a, b);
+            }
+
+            float h = Mathf.Clamp01(0.5f + 0.5f * (b - a) / k);
+            return Mathf.Lerp(a, b, h) + k * h * (1f - h);
         }
 
         private static Vector2 CatmullRom(Vector2 p0, Vector2 p1, Vector2 p2, Vector2 p3, float t)

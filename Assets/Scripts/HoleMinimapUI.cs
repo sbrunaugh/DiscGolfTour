@@ -32,6 +32,9 @@ namespace DiscGolfTour
         [SerializeField] private MinimapPolylineGraphic aimLine;
         [SerializeField] private MinimapPolylineGraphic flightTrail;
         [SerializeField] private Text headerText;
+        [SerializeField] private Text legendText;
+        [SerializeField] private Button prevHoleButton;
+        [SerializeField] private Button nextHoleButton;
 
         [Header("World Bounds Mapped")]
         [SerializeField] private float worldMinX = FairwayContour.WorldMinX;
@@ -55,17 +58,21 @@ namespace DiscGolfTour
         private Vector2 _bakedTargetXZ = new Vector2(float.NaN, float.NaN);
         private float _bakedHalfWidth = -1f;
         private int _bakedTreeCount = -1;
+        private int _bakedHoleRevision = -1;
         private int _lastHeaderDistMeters = -1;
+        private int _lastHeaderHoleNumber = -1;
 
         private void OnEnable()
         {
             EnsureReferences();
+            RegisterHoleButtons();
             EnsureTextures();
             RefreshImmediate();
         }
 
         private void OnDisable()
         {
+            UnregisterHoleButtons();
             DestroyTextureSafe(ref _fairwayTex);
             DestroyTextureSafe(ref _playerDotTex);
             DestroyTextureSafe(ref _targetPinTex);
@@ -74,14 +81,34 @@ namespace DiscGolfTour
             _bakedTargetXZ = new Vector2(float.NaN, float.NaN);
             _bakedHalfWidth = -1f;
             _bakedTreeCount = -1;
+            _bakedHoleRevision = -1;
             _lastHeaderDistMeters = -1;
+            _lastHeaderHoleNumber = -1;
         }
 
         public void ForceRebuildMap()
         {
             _bakedTreeCount = -1;
+            _bakedHoleRevision = -1;
+            _lastHeaderHoleNumber = -1;
             RefreshImmediate();
         }
+
+        private void RegisterHoleButtons()
+        {
+            UnregisterHoleButtons();
+            if (prevHoleButton != null) prevHoleButton.onClick.AddListener(OnPrevHoleClicked);
+            if (nextHoleButton != null) nextHoleButton.onClick.AddListener(OnNextHoleClicked);
+        }
+
+        private void UnregisterHoleButtons()
+        {
+            if (prevHoleButton != null) prevHoleButton.onClick.RemoveListener(OnPrevHoleClicked);
+            if (nextHoleButton != null) nextHoleButton.onClick.RemoveListener(OnNextHoleClicked);
+        }
+
+        private void OnPrevHoleClicked() => throwController?.CycleHole(-1);
+        private void OnNextHoleClicked() => throwController?.CycleHole(1);
 
         private void LateUpdate()
         {
@@ -95,6 +122,13 @@ namespace DiscGolfTour
             {
                 return;
             }
+
+            if (!Application.isPlaying && throwController != null && FairwayContour.ActiveHoleIndex != throwController.ActiveHoleIndex)
+            {
+                FairwayContour.SetActiveHole(throwController.ActiveHoleIndex, forceRebuild: true);
+            }
+
+            ApplyActiveHoleBounds();
 
             Vector2 throwXZ = GetThrowOriginXZ();
             Vector2 targetXZ = GetTargetXZ();
@@ -113,10 +147,19 @@ namespace DiscGolfTour
             if (headerText != null)
             {
                 int distMeters = Mathf.RoundToInt(Vector2.Distance(throwXZ, targetXZ));
-                if (distMeters != _lastHeaderDistMeters)
+                int holeNum = FairwayContour.HoleNumber;
+                if (distMeters != _lastHeaderDistMeters || holeNum != _lastHeaderHoleNumber)
                 {
                     _lastHeaderDistMeters = distMeters;
-                    headerText.text = $"HOLE 1  \u2022  PAR {FairwayContour.HolePar}  \u2022  {distMeters} M";
+                    _lastHeaderHoleNumber = holeNum;
+                    headerText.text = $"HOLE {holeNum}  \u2022  PAR {FairwayContour.HolePar}  \u2022  {distMeters} M";
+
+                    if (legendText != null)
+                    {
+                        legendText.text = FairwayContour.HasWater
+                            ? "<color=#2EBDFC>\u25CF</color> TEE   <color=#F24233>\u25CE</color> TARGET   <color=#38A3E8>\u25A0</color> OB"
+                            : "<color=#2EBDFC>\u25CF</color> TEE     <color=#F24233>\u25CE</color> TARGET";
+                    }
                 }
             }
 
@@ -251,6 +294,45 @@ namespace DiscGolfTour
             return FairwayContour.BasketPositionXZ;
         }
 
+        private void ApplyActiveHoleBounds()
+        {
+            CourseHoleDefinition hole = FairwayContour.ActiveHole;
+            float minX = hole.WorldMinX;
+            float maxX = hole.WorldMaxX;
+            float minZ = hole.WorldMinZ;
+            float maxZ = hole.WorldMaxZ;
+
+            Rect r = mapViewport != null ? mapViewport.rect : new Rect(0f, 0f, 224f, 320f);
+            float viewAspect = r.height > 1e-3f ? r.width / r.height : 0.7f;
+            float spanX = Mathf.Max(1f, maxX - minX);
+            float spanZ = Mathf.Max(1f, maxZ - minZ);
+            float worldAspect = spanX / spanZ;
+
+            if (Mathf.Abs(worldAspect - viewAspect) > 0.005f)
+            {
+                if (worldAspect < viewAspect)
+                {
+                    float targetSpanX = spanZ * viewAspect;
+                    float padX = (targetSpanX - spanX) * 0.5f;
+                    minX -= padX;
+                    maxX += padX;
+                }
+                else
+                {
+                    float targetSpanZ = spanX / viewAspect;
+                    float padZ = (targetSpanZ - spanZ) * 0.5f;
+                    minZ -= padZ;
+                    maxZ += padZ;
+                }
+            }
+
+            worldMinX = minX;
+            worldMaxX = maxX;
+            worldMinZ = minZ;
+            worldMaxZ = maxZ;
+            fairwayHalfWidth = hole.DefaultHalfWidth;
+        }
+
         private Vector2 WorldToViewportLocal(Vector2 worldXZ)
         {
             float u = Mathf.InverseLerp(worldMinX, worldMaxX, worldXZ.x);
@@ -303,6 +385,25 @@ namespace DiscGolfTour
                 }
             }
 
+            if (legendText == null)
+            {
+                Transform child = transform.Find("LegendFooter");
+                if (child != null)
+                {
+                    legendText = child.GetComponent<Text>();
+                }
+            }
+
+            if (prevHoleButton == null)
+            {
+                prevHoleButton = transform.Find("PrevHoleBtn")?.GetComponent<Button>();
+            }
+
+            if (nextHoleButton == null)
+            {
+                nextHoleButton = transform.Find("NextHoleBtn")?.GetComponent<Button>();
+            }
+
             if (mapViewport != null)
             {
                 if (fairwayMapImage == null) fairwayMapImage = mapViewport.Find("FairwayMap")?.GetComponent<RawImage>();
@@ -348,6 +449,7 @@ namespace DiscGolfTour
             int currentTreeCount = treeField != null && treeField.Placements != null ? treeField.Placements.Count : 0;
             bool needsFairwayRebuild =
                 _fairwayTex == null ||
+                _bakedHoleRevision != FairwayContour.Revision ||
                 (_bakedTargetXZ - targetXZ).sqrMagnitude > 0.01f ||
                 Mathf.Abs(_bakedHalfWidth - fairwayHalfWidth) > 0.01f ||
                 currentTreeCount != _bakedTreeCount;
@@ -402,6 +504,11 @@ namespace DiscGolfTour
             Color pineCanopyCol = new Color(0.13f, 0.32f, 0.14f, 0.98f);
             Color hardwoodCanopyCol = new Color(0.18f, 0.39f, 0.16f, 0.98f);
             Color treeShadowCol = new Color(0.03f, 0.08f, 0.04f, 0.98f);
+            Color waterShallowCol = new Color(0.18f, 0.58f, 0.76f, 0.98f);
+            Color waterDeepCol = new Color(0.07f, 0.33f, 0.56f, 0.99f);
+            Color waterShoreCol = new Color(0.10f, 0.14f, 0.12f, 0.98f);
+            Color obWhiteCol = new Color(0.95f, 0.96f, 0.97f, 0.98f);
+            Color obRedCol = new Color(0.90f, 0.24f, 0.20f, 0.98f);
             Color teeConcreteCol = new Color(0.75f, 0.76f, 0.73f, 0.95f);
             Color frameCol = new Color(0.76f, 0.88f, 0.78f, 0.90f);
 
@@ -417,6 +524,7 @@ namespace DiscGolfTour
                 }
             }
 
+            Vector2 teeXZ = FairwayContour.TeePositionXZ;
             for (int py = 0; py < FairwayTexHeight; py++)
             {
                 float v = (py + 0.5f) / FairwayTexHeight;
@@ -433,6 +541,7 @@ namespace DiscGolfTour
 
                     FairwayContour.FairwaySample sample = FairwayContour.EvaluatePoint(wx, wz);
                     float sd = sample.SignedDistance;
+                    float waterSd = sample.WaterSignedDistance;
                     Color c = roughCol;
 
                     if (onYardageGrid)
@@ -458,20 +567,51 @@ namespace DiscGolfTour
                         c = Color.Lerp(c, circle1RingCol, ringT * 0.42f);
                     }
 
-                    if (sd < 0f && sd > -1.25f)
+                    if (sd < 0f && sd > -1.25f && waterSd < -0.5f)
                     {
                         float outerRimT = 1f - Mathf.SmoothStep(0.55f, 1.15f, -sd);
                         c = Color.Lerp(c, darkRimCol, outerRimT * 0.55f);
                     }
 
                     float absSd = Mathf.Abs(sd);
-                    if (absSd < 0.78f)
+                    if (absSd < 0.78f && waterSd < -0.45f)
                     {
                         float outlineT = 1f - Mathf.SmoothStep(0.46f, 0.72f, absSd);
                         c = Color.Lerp(c, outlineCol, outlineT * 0.94f);
                     }
 
-                    if (sd < -0.75f && visibleTrees.Count > 0)
+                    if (FairwayContour.HasWater && waterSd > -1.35f)
+                    {
+                        float obDist = Mathf.Abs(waterSd + FairwayContour.ObLineOffsetM);
+                        if (obDist < 0.34f)
+                        {
+                            float obT = 1f - Mathf.SmoothStep(0.16f, 0.34f, obDist);
+                            bool isWhiteDash = (Mathf.FloorToInt((wx + wz) * 0.9f) & 1) == 0;
+                            c = Color.Lerp(c, isWhiteDash ? obWhiteCol : obRedCol, obT * 0.94f);
+                        }
+
+                        if (waterSd > -0.40f && waterSd <= 0.05f)
+                        {
+                            float rimT = 1f - Mathf.SmoothStep(0.05f, 0.35f, Mathf.Abs(waterSd + 0.08f));
+                            c = Color.Lerp(c, waterShoreCol, rimT * 0.65f);
+                        }
+
+                        if (waterSd > -0.15f)
+                        {
+                            float waterT = Mathf.SmoothStep(-0.15f, 0.25f, waterSd);
+                            float depthT = Mathf.SmoothStep(0.0f, 3.2f, waterSd);
+                            Color wCol = Color.Lerp(waterShallowCol, waterDeepCol, depthT);
+                            float currentBand = 0.06f * Mathf.Sin(waterSd * 2.2f + wx * 0.18f);
+                            wCol = new Color(
+                                Mathf.Clamp01(wCol.r + currentBand),
+                                Mathf.Clamp01(wCol.g + currentBand),
+                                Mathf.Clamp01(wCol.b + currentBand),
+                                wCol.a);
+                            c = Color.Lerp(c, wCol, waterT);
+                        }
+                    }
+
+                    if (sd < -0.75f && waterSd < -0.45f && visibleTrees.Count > 0)
                     {
                         for (int t = 0; t < visibleTrees.Count; t++)
                         {
@@ -508,7 +648,7 @@ namespace DiscGolfTour
                         }
                     }
 
-                    if (Mathf.Abs(wx) <= 1.15f && wz >= -1.65f && wz <= 2.05f)
+                    if (Mathf.Abs(wx - teeXZ.x) <= 1.15f && wz >= teeXZ.y - 1.65f && wz <= teeXZ.y + 2.05f)
                     {
                         c = teeConcreteCol;
                     }
@@ -529,6 +669,7 @@ namespace DiscGolfTour
             _bakedTargetXZ = targetXZ;
             _bakedHalfWidth = fairwayHalfWidth;
             _bakedTreeCount = totalTrees;
+            _bakedHoleRevision = FairwayContour.Revision;
         }
 
         private static Texture2D BuildDotTexture(Color coreColor, Color ringColor, bool bullseyeCenter)

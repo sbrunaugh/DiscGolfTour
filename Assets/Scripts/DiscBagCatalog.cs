@@ -65,9 +65,48 @@ namespace DiscGolfTour
     {
         public const int Count = 12;
         public const int DefaultIndex = 7;
+        public const int DefaultPutterIndex = 1;
 
         private const float StandardMassKg = 0.175f;
         private const float StandardDiameterM = 0.212f;
+
+        public static bool IsPutter(int index)
+        {
+            return GetPreset(index).Category == DiscCategory.Putter;
+        }
+
+        public static int GetNextDiscIndex(int currentIndex, int delta, bool puttersOnly)
+        {
+            int wrapped = ((currentIndex % Count) + Count) % Count;
+            if (!puttersOnly)
+            {
+                return (((wrapped + delta) % Count) + Count) % Count;
+            }
+
+            if (delta == 0)
+            {
+                return IsPutter(wrapped) ? wrapped : DefaultPutterIndex;
+            }
+
+            int step = delta > 0 ? 1 : -1;
+            int remaining = Mathf.Abs(delta);
+            int candidate = wrapped;
+            while (remaining > 0)
+            {
+                for (int guard = 0; guard < Count; guard++)
+                {
+                    candidate = (((candidate + step) % Count) + Count) % Count;
+                    if (IsPutter(candidate))
+                    {
+                        break;
+                    }
+                }
+
+                remaining--;
+            }
+
+            return IsPutter(candidate) ? candidate : DefaultPutterIndex;
+        }
 
         public static DiscPreset GetPreset(int index)
         {

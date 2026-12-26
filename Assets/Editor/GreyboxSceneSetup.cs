@@ -23,6 +23,9 @@ namespace DiscGolfTour.Editor
         private const string TeePadMatPath = "Assets/Materials/TeePadConcrete.mat";
         private const string TreeBarkMatPath = "Assets/Materials/TreeBark.mat";
         private const string TreeFoliageMatPath = "Assets/Materials/TreeFoliage.mat";
+        private const string ObStakeWhiteMatPath = "Assets/Materials/OBStakeWhite.mat";
+        private const string ObStakeRedMatPath = "Assets/Materials/OBStakeRed.mat";
+        private const string ShoreRockMatPath = "Assets/Materials/ShoreRock.mat";
         private const string FlightPreviewMatPath = "Assets/Materials/FlightPreview.mat";
         private const string DiscModelPath = "Assets/Models/DiscGolfDisc.fbx";
         private const string DiscPlasticMatPath = "Assets/Materials/DiscPlastic.mat";
@@ -69,9 +72,59 @@ namespace DiscGolfTour.Editor
         [MenuItem("Disc Golf Tour/Apply Par 4 Hole Layout")]
         public static void ApplyPar4HoleLayoutMenu()
         {
-            ConfigureUrp();
+            ApplyHoleLayout(0, saveScene: true);
+        }
 
-            GameObject ground = EnsurePar4Ground();
+        [MenuItem("Disc Golf Tour/Switch Scene to Hole 1 (Par 4)")]
+        public static void SwitchSceneToHole1Menu()
+        {
+            ApplyHoleLayout(0, saveScene: true);
+        }
+
+        [MenuItem("Disc Golf Tour/Switch Scene to Hole 2 (Par 5)")]
+        public static void SwitchSceneToHole2Menu()
+        {
+            ApplyHoleLayout(1, saveScene: true);
+        }
+
+        [MenuItem("Disc Golf Tour/Switch Scene to Hole 3 (Par 3)")]
+        public static void SwitchSceneToHole3Menu()
+        {
+            ApplyHoleLayout(2, saveScene: true);
+        }
+
+        [MenuItem("Disc Golf Tour/Switch Scene to Hole 4 (Par 4)")]
+        public static void SwitchSceneToHole4Menu()
+        {
+            ApplyHoleLayout(3, saveScene: true);
+        }
+
+        [MenuItem("Disc Golf Tour/Switch Scene to Hole 5 (Par 3)")]
+        public static void SwitchSceneToHole5Menu()
+        {
+            ApplyHoleLayout(4, saveScene: true);
+        }
+
+        private static void ApplyHoleLayout(int holeIndex, bool saveScene)
+        {
+            ConfigureUrp();
+            FairwayContour.SetActiveHole(holeIndex, forceRebuild: true);
+            CourseHoleDefinition hole = FairwayContour.ActiveHole;
+
+            ThrowTestController controller = Object.FindAnyObjectByType<ThrowTestController>();
+            if (controller != null)
+            {
+                SerializedObject preSo = new SerializedObject(controller);
+                preSo.FindProperty("activeHoleIndex").intValue = FairwayContour.ActiveHoleIndex;
+                preSo.ApplyModifiedPropertiesWithoutUndo();
+                EditorUtility.SetDirty(controller);
+            }
+
+            GameObject ground = EnsureHoleGround();
+            CourseTerrainController terrainController = ConfigureCourseTerrain(ground);
+
+            float teeGroundY = SampleGroundHeight(hole.TeePositionXZ.x, hole.TeePositionXZ.y);
+            float basketGroundY = SampleGroundHeight(hole.BasketPositionXZ.x, hole.BasketPositionXZ.y);
 
             GameObject targetObj = GameObject.Find("Target");
             if (targetObj == null)
@@ -81,66 +134,169 @@ namespace DiscGolfTour.Editor
                 targetObj.transform.localScale = new Vector3(0.8f, 1f, 0.8f);
                 SetUrpColor(targetObj, new Color(0.9f, 0.25f, 0.2f));
             }
-            targetObj.transform.position = new Vector3(FairwayContour.BasketPositionXZ.x, 1f, FairwayContour.BasketPositionXZ.y);
+            targetObj.transform.position = new Vector3(hole.BasketPositionXZ.x, basketGroundY + 1f, hole.BasketPositionXZ.y);
             EditorUtility.SetDirty(targetObj);
+
+            GameObject playerObj = GameObject.Find("Player");
+            if (playerObj != null)
+            {
+                playerObj.transform.SetPositionAndRotation(
+                    new Vector3(hole.TeePositionXZ.x, teeGroundY, hole.TeePositionXZ.y),
+                    Quaternion.Euler(0f, hole.TeeAimYawDeg, 0f));
+                EditorUtility.SetDirty(playerObj);
+            }
 
             Camera mainCam = Camera.main;
             if (mainCam != null)
             {
-                mainCam.transform.SetPositionAndRotation(new Vector3(0f, 2.15f, -3.1f), Quaternion.Euler(9f, 0f, 0f));
+                Quaternion teeRot = Quaternion.Euler(0f, hole.TeeAimYawDeg, 0f);
+                Vector3 teePos = new Vector3(hole.TeePositionXZ.x, teeGroundY, hole.TeePositionXZ.y);
+                mainCam.transform.SetPositionAndRotation(
+                    teePos + teeRot * new Vector3(0f, 2.15f, -3.1f),
+                    teeRot * Quaternion.Euler(9f, 0f, 0f));
                 EditorUtility.SetDirty(mainCam.transform);
             }
 
-            ConfigureGrassAndTeePad(ground);
-            ConfigureCourseTrees(ground);
+            GrassFieldRenderer grassField = ConfigureGrassAndTeePad(ground);
+            CourseTreeField treeField = ConfigureCourseTrees(ground);
+            CourseWaterFeature waterFeature = ConfigureWaterFeature();
             FairwayContour.EnsureGlobalShaderMap(forceRebuild: true);
 
-            ThrowTestController controller = Object.FindAnyObjectByType<ThrowTestController>();
             FlightPreviewRenderer preview = ConfigureFlightPreview();
             EnsureEventSystem();
 
+            ConcreteTeePad concretePad = Object.FindAnyObjectByType<ConcreteTeePad>();
             if (controller != null)
             {
                 SerializedObject so = new SerializedObject(controller);
+                so.FindProperty("activeHoleIndex").intValue = FairwayContour.ActiveHoleIndex;
                 so.FindProperty("targetTransform").objectReferenceValue = targetObj.transform;
                 so.FindProperty("flightPreview").objectReferenceValue = preview;
+                so.FindProperty("groundTransform").objectReferenceValue = ground.transform;
+                so.FindProperty("grassField").objectReferenceValue = grassField;
+                so.FindProperty("treeField").objectReferenceValue = treeField;
+                so.FindProperty("waterFeature").objectReferenceValue = waterFeature;
+                so.FindProperty("terrainController").objectReferenceValue = terrainController;
+                if (concretePad != null)
+                {
+                    so.FindProperty("teePadTransform").objectReferenceValue = concretePad.transform;
+                }
                 so.ApplyModifiedPropertiesWithoutUndo();
                 EditorUtility.SetDirty(controller);
             }
 
-            ConfigureHudCanvas(controller, targetObj.transform, preview);
+            HoleMinimapUI minimap = ConfigureHudCanvas(controller, targetObj.transform, preview);
+            if (controller != null && minimap != null)
+            {
+                SerializedObject so = new SerializedObject(controller);
+                so.FindProperty("holeMinimap").objectReferenceValue = minimap;
+                so.ApplyModifiedPropertiesWithoutUndo();
+                EditorUtility.SetDirty(controller);
+            }
+
+            if (Object.FindAnyObjectByType<CourseAudioController>() == null)
+            {
+                CourseAudioSetup.ConfigureCourseAudio(forceRegenerateClips: false);
+            }
 
             AssetDatabase.SaveAssets();
             Scene activeScene = SceneManager.GetActiveScene();
             if (activeScene.IsValid())
             {
                 EditorSceneManager.MarkSceneDirty(activeScene);
-                EditorSceneManager.SaveScene(activeScene);
+                if (saveScene)
+                {
+                    EditorSceneManager.SaveScene(activeScene);
+                }
             }
 
-            Debug.Log("[GreyboxSceneSetup] Applied Par 4 Dogleg Right hole layout and saved scene.");
+            Debug.Log($"[GreyboxSceneSetup] Applied Hole {hole.HoleNumber} (Par {hole.Par} - {hole.HoleName}) layout.");
         }
 
-        private static GameObject EnsurePar4Ground()
+        private static GameObject EnsureHoleGround()
         {
-            GameObject ground = GameObject.Find("Ground");
+            CourseHoleDefinition hole = FairwayContour.ActiveHole;
+            GameObject ground = FindSceneObjectIncludingInactive("Ground");
             if (ground == null)
             {
                 ground = GameObject.CreatePrimitive(PrimitiveType.Plane);
                 ground.name = "Ground";
             }
 
-            ground.transform.SetPositionAndRotation(new Vector3(28f, 0f, 75f), Quaternion.identity);
-            ground.transform.localScale = new Vector3(30f, 1f, 28f);
+            ground.transform.SetPositionAndRotation(
+                new Vector3(hole.GroundCenterXZ.x, 0f, hole.GroundCenterXZ.y),
+                Quaternion.identity);
+            ground.transform.localScale = new Vector3(hole.GroundPlaneScaleXZ.x, 1f, hole.GroundPlaneScaleXZ.y);
             EditorUtility.SetDirty(ground);
             return ground;
+        }
+
+        private static GameObject FindSceneObjectIncludingInactive(string objectName)
+        {
+            Scene activeScene = SceneManager.GetActiveScene();
+            if (activeScene.IsValid())
+            {
+                GameObject[] roots = activeScene.GetRootGameObjects();
+                for (int i = 0; i < roots.Length; i++)
+                {
+                    if (roots[i].name == objectName)
+                    {
+                        return roots[i];
+                    }
+                }
+            }
+
+            return GameObject.Find(objectName);
+        }
+
+        private static float SampleGroundHeight(float x, float z)
+        {
+            Terrain activeTerrain = Terrain.activeTerrain;
+            if (activeTerrain != null && activeTerrain.terrainData != null)
+            {
+                return activeTerrain.SampleHeight(new Vector3(x, 0f, z)) + activeTerrain.GetPosition().y;
+            }
+
+            return 0f;
+        }
+
+        private static CourseTerrainController ConfigureCourseTerrain(GameObject flatGround)
+        {
+            Shader turfShader = Shader.Find("DiscGolfTour/FairwayTurf");
+            Material turfMat = turfShader != null ? LoadOrCreateMaterial(FairwayTurfMatPath, turfShader) : null;
+            if (turfMat != null)
+            {
+                ApplyFairwayTurfMaterialDefaults(turfMat);
+            }
+
+            GameObject terrainHost = GameObject.Find("CourseTerrain");
+            if (terrainHost == null)
+            {
+                terrainHost = new GameObject("CourseTerrain");
+            }
+            terrainHost.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+
+            CourseTerrainController terrainController = terrainHost.GetComponent<CourseTerrainController>();
+            if (terrainController == null)
+            {
+                terrainController = terrainHost.AddComponent<CourseTerrainController>();
+            }
+
+            SerializedObject so = new SerializedObject(terrainController);
+            so.FindProperty("turfMaterial").objectReferenceValue = turfMat;
+            so.FindProperty("flatGroundObject").objectReferenceValue = flatGround;
+            so.ApplyModifiedPropertiesWithoutUndo();
+
+            terrainController.RebuildForActiveHole();
+            EditorUtility.SetDirty(terrainController);
+            return terrainController;
         }
 
         [MenuItem("Disc Golf Tour/Setup Course Trees")]
         public static void SetupCourseTreesMenu()
         {
             ConfigureUrp();
-            GameObject ground = EnsurePar4Ground();
+            GameObject ground = EnsureHoleGround();
             CourseTreeField treeField = ConfigureCourseTrees(ground);
 
             HoleMinimapUI[] minimaps = Object.FindObjectsByType<HoleMinimapUI>();
@@ -174,7 +330,7 @@ namespace DiscGolfTour.Editor
         public static void SetupFairwayGrassMenu()
         {
             ConfigureUrp();
-            GameObject ground = EnsurePar4Ground();
+            GameObject ground = EnsureHoleGround();
             ConfigureGrassAndTeePad(ground);
 
             Scene activeScene = SceneManager.GetActiveScene();
@@ -231,10 +387,11 @@ namespace DiscGolfTour.Editor
 
             Scene scene = EditorSceneManager.NewScene(NewSceneSetup.DefaultGameObjects, NewSceneMode.Single);
 
-            // Ground plane (300m x 280m) centered over the Par 4 dogleg layout.
-            GameObject ground = EnsurePar4Ground();
+            // Ground plane centered over the active hole layout.
+            GameObject ground = EnsureHoleGround();
             ConfigureGrassAndTeePad(ground);
             ConfigureCourseTrees(ground);
+            CourseWaterFeature waterFeature = ConfigureWaterFeature();
 
             // Humanoid golfer at the tee (0, 0, 0), facing +Z.
             GameObject player = CreatePlayerObject(out Animator playerAnimator);
@@ -290,9 +447,11 @@ namespace DiscGolfTour.Editor
             so.FindProperty("playerAnimator").objectReferenceValue = playerAnimator;
             so.FindProperty("targetTransform").objectReferenceValue = target.transform;
             so.FindProperty("flightPreview").objectReferenceValue = preview;
+            so.FindProperty("waterFeature").objectReferenceValue = waterFeature;
             so.ApplyModifiedPropertiesWithoutUndo();
 
             ConfigureHudCanvas(controller, target.transform, preview);
+            CourseAudioSetup.ConfigureCourseAudio(forceRegenerateClips: false);
 
             // Position Main Camera close behind the golfer (PGA-style third-person framing) keeping natural FOV depth.
             Camera mainCam = Camera.main;
@@ -352,7 +511,7 @@ namespace DiscGolfTour.Editor
             EditorUtility.SetDirty(urpAsset);
         }
 
-        private static void ConfigureGrassAndTeePad(GameObject ground)
+        private static GrassFieldRenderer ConfigureGrassAndTeePad(GameObject ground)
         {
             if (!AssetDatabase.IsValidFolder(MaterialsDir))
             {
@@ -366,16 +525,17 @@ namespace DiscGolfTour.Editor
             if (turfShader == null)
             {
                 Debug.LogError("[GreyboxSceneSetup] Missing shader 'DiscGolfTour/FairwayTurf'.");
-                return;
+                return null;
             }
 
             if (bladesShader == null)
             {
                 Debug.LogError("[GreyboxSceneSetup] Missing shader 'DiscGolfTour/GrassBlades'.");
-                return;
+                return null;
             }
 
             FairwayContour.EnsureGlobalShaderMap(forceRebuild: true);
+            CourseHoleDefinition hole = FairwayContour.ActiveHole;
 
             Material turfMat = LoadOrCreateMaterial(FairwayTurfMatPath, turfShader);
             ApplyFairwayTurfMaterialDefaults(turfMat);
@@ -402,6 +562,17 @@ namespace DiscGolfTour.Editor
             }
             EditorUtility.SetDirty(teePadMat);
 
+            float teeGroundY = SampleGroundHeight(hole.TeePositionXZ.x, hole.TeePositionXZ.y);
+
+            ConcreteTeePad concretePad = Object.FindAnyObjectByType<ConcreteTeePad>();
+            if (concretePad != null)
+            {
+                concretePad.transform.SetPositionAndRotation(
+                    new Vector3(hole.TeePositionXZ.x, teeGroundY, hole.TeePositionXZ.y + 0.20f),
+                    Quaternion.identity);
+                EditorUtility.SetDirty(concretePad.transform);
+            }
+
             GameObject teePad = GameObject.Find("TeePad");
             if (teePad == null)
             {
@@ -415,12 +586,18 @@ namespace DiscGolfTour.Editor
                 Object.DestroyImmediate(teeCollider);
             }
 
-            teePad.transform.SetPositionAndRotation(new Vector3(0f, 0.002f, 0.20f), Quaternion.identity);
+            teePad.transform.SetPositionAndRotation(
+                new Vector3(hole.TeePositionXZ.x, teeGroundY + 0.002f, hole.TeePositionXZ.y + 0.20f),
+                Quaternion.identity);
             teePad.transform.localScale = new Vector3(1.60f, 0.012f, 3.40f);
             Renderer teeRenderer = teePad.GetComponent<Renderer>();
             if (teeRenderer != null)
             {
                 teeRenderer.sharedMaterial = teePadMat;
+                if (concretePad != null)
+                {
+                    teeRenderer.enabled = false;
+                }
             }
 
             GameObject grassFieldObj = GameObject.Find("GrassField");
@@ -439,17 +616,22 @@ namespace DiscGolfTour.Editor
             SerializedObject grassSo = new SerializedObject(grassField);
             grassSo.FindProperty("grassMaterial").objectReferenceValue = bladesMat;
             grassSo.FindProperty("groundTransform").objectReferenceValue = ground.transform;
-            grassSo.FindProperty("fieldCenterXZ").vector2Value = new Vector2(28f, 75f);
-            grassSo.FindProperty("fieldSizeXZ").vector2Value = new Vector2(250f, 240f);
+            grassSo.FindProperty("fieldCenterXZ").vector2Value = hole.GrassFieldCenterXZ;
+            grassSo.FindProperty("fieldSizeXZ").vector2Value = hole.GrassFieldSizeXZ;
             grassSo.FindProperty("lod0Distance").floatValue = 20f;
             grassSo.FindProperty("fairwayMaxDrawDistance").floatValue = 36f;
             grassSo.FindProperty("maxDrawDistance").floatValue = 76f;
-            grassSo.FindProperty("teePadClearRect").rectValue = new Rect(-1.05f, -1.75f, 2.10f, 3.90f);
+            grassSo.FindProperty("teePadClearRect").rectValue = new Rect(
+                hole.TeePositionXZ.x - 1.05f,
+                hole.TeePositionXZ.y - 1.75f,
+                2.10f,
+                3.90f);
             grassSo.ApplyModifiedPropertiesWithoutUndo();
-            grassField.ClearCache();
+            grassField.ApplyActiveHoleLayout();
             EditorUtility.SetDirty(grassField);
 
             Debug.Log("[GreyboxSceneSetup] Configured FairwayTurf, GrassField, and TeePad.");
+            return grassField;
         }
 
         private static void ApplyFairwayTurfMaterialDefaults(Material mat)
@@ -471,6 +653,12 @@ namespace DiscGolfTour.Editor
             mat.SetFloat("_RoughMicroScale", 1.35f);
             mat.SetFloat("_RoughNormalStrength", 0.62f);
             mat.SetFloat("_Smoothness", 0.14f);
+            mat.SetColor("_WaterShallowColor", new Color(0.14f, 0.44f, 0.48f, 1f));
+            mat.SetColor("_WaterDeepColor", new Color(0.04f, 0.20f, 0.34f, 1f));
+            mat.SetColor("_WaterFoamColor", new Color(0.76f, 0.88f, 0.90f, 1f));
+            mat.SetColor("_BankSandColor", new Color(0.42f, 0.38f, 0.30f, 1f));
+            mat.SetColor("_BankWetColor", new Color(0.20f, 0.18f, 0.14f, 1f));
+            mat.SetColor("_ObLineColor", new Color(0.94f, 0.95f, 0.96f, 1f));
             EditorUtility.SetDirty(mat);
         }
 
@@ -548,12 +736,64 @@ namespace DiscGolfTour.Editor
             treeSo.FindProperty("groundTransform").objectReferenceValue = ground != null ? ground.transform : null;
             treeSo.ApplyModifiedPropertiesWithoutUndo();
 
-            treeField.GenerateSidelinePlacements();
+            treeField.GenerateForActiveHole();
             treeField.RebuildTrees();
             EditorUtility.SetDirty(treeField);
 
             Debug.Log("[GreyboxSceneSetup] Configured CourseTrees sideline layout.");
             return treeField;
+        }
+
+        private static CourseWaterFeature ConfigureWaterFeature()
+        {
+            if (!AssetDatabase.IsValidFolder(MaterialsDir))
+            {
+                AssetDatabase.CreateFolder("Assets", "Materials");
+            }
+
+            Shader litShader = Shader.Find("Universal Render Pipeline/Lit") ?? Shader.Find("Standard");
+
+            Material whiteMat = LoadOrCreateMaterial(ObStakeWhiteMatPath, litShader);
+            SetLitMaterialColor(whiteMat, new Color(0.93f, 0.94f, 0.95f, 1f), 0.18f);
+
+            Material redMat = LoadOrCreateMaterial(ObStakeRedMatPath, litShader);
+            SetLitMaterialColor(redMat, new Color(0.86f, 0.18f, 0.15f, 1f), 0.22f);
+
+            Material rockMat = LoadOrCreateMaterial(ShoreRockMatPath, litShader);
+            SetLitMaterialColor(rockMat, new Color(0.36f, 0.35f, 0.33f, 1f), 0.12f);
+
+            GameObject waterObj = GameObject.Find("CourseWater");
+            if (waterObj == null)
+            {
+                waterObj = new GameObject("CourseWater");
+            }
+
+            waterObj.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+
+            CourseWaterFeature waterFeature = waterObj.GetComponent<CourseWaterFeature>();
+            if (waterFeature == null)
+            {
+                waterFeature = waterObj.AddComponent<CourseWaterFeature>();
+            }
+
+            SerializedObject waterSo = new SerializedObject(waterFeature);
+            waterSo.FindProperty("obStakeWhiteMaterial").objectReferenceValue = whiteMat;
+            waterSo.FindProperty("obStakeRedMaterial").objectReferenceValue = redMat;
+            waterSo.FindProperty("shoreRockMaterial").objectReferenceValue = rockMat;
+            waterSo.ApplyModifiedPropertiesWithoutUndo();
+
+            waterFeature.RebuildForActiveHole();
+            EditorUtility.SetDirty(waterFeature);
+            return waterFeature;
+        }
+
+        private static void SetLitMaterialColor(Material mat, Color color, float smoothness)
+        {
+            if (mat == null) return;
+            mat.color = color;
+            if (mat.HasProperty("_BaseColor")) mat.SetColor("_BaseColor", color);
+            if (mat.HasProperty("_Smoothness")) mat.SetFloat("_Smoothness", smoothness);
+            EditorUtility.SetDirty(mat);
         }
 
         private static void EnsureEventSystem()
@@ -621,7 +861,7 @@ namespace DiscGolfTour.Editor
             return rendererComp;
         }
 
-        private static void ConfigureHudCanvas(
+        private static HoleMinimapUI ConfigureHudCanvas(
             ThrowTestController controller,
             Transform targetTransform,
             FlightPreviewRenderer preview)
@@ -648,7 +888,7 @@ namespace DiscGolfTour.Editor
                 ?? Font.CreateDynamicFontFromOSFont("Arial", 14);
 
             BuildAimCrosshair(canvasObj.GetComponent<RectTransform>(), controller);
-            BuildMinimapCard(canvasObj.transform, uiFont, controller, targetTransform);
+            HoleMinimapUI minimap = BuildMinimapCard(canvasObj.transform, uiFont, controller, targetTransform);
             BuildPreThrowPanel(canvasObj.transform, uiFont, controller);
             ThrowMeterUI throwMeter = BuildThrowMeter(canvasObj.transform);
             AfterShotSummaryUI afterShotSummary = BuildAfterShotSummaryCard(canvasObj.transform, uiFont);
@@ -658,6 +898,7 @@ namespace DiscGolfTour.Editor
                 SerializedObject so = new SerializedObject(controller);
                 so.FindProperty("throwMeter").objectReferenceValue = throwMeter;
                 so.FindProperty("afterShotSummary").objectReferenceValue = afterShotSummary;
+                so.FindProperty("holeMinimap").objectReferenceValue = minimap;
                 if (preview != null)
                 {
                     so.FindProperty("flightPreview").objectReferenceValue = preview;
@@ -684,9 +925,10 @@ namespace DiscGolfTour.Editor
             }
 
             Debug.Log("[GreyboxSceneSetup] Configured HUDCanvas (Minimap, PreThrowHUD, ThrowMeter) & FlightPreview.");
+            return minimap;
         }
 
-        private static void BuildMinimapCard(
+        private static HoleMinimapUI BuildMinimapCard(
             Transform canvasParent,
             Font uiFont,
             ThrowTestController controller,
@@ -703,27 +945,38 @@ namespace DiscGolfTour.Editor
 
             Image cardBg = cardObj.AddComponent<Image>();
             cardBg.color = new Color(0.06f, 0.10f, 0.08f, 0.88f);
-            cardBg.raycastTarget = false;
+            cardBg.raycastTarget = true;
 
             HoleMinimapUI minimap = cardObj.AddComponent<HoleMinimapUI>();
+
+            Button prevHoleBtn = CreateUiButton(
+                cardObj.transform, "PrevHoleBtn", uiFont, "<", 12,
+                new Color(0.16f, 0.24f, 0.20f, 0.95f), Color.white,
+                new Vector2(6f, -5f), new Vector2(24f, 24f));
+
+            Button nextHoleBtn = CreateUiButton(
+                cardObj.transform, "NextHoleBtn", uiFont, ">", 12,
+                new Color(0.16f, 0.24f, 0.20f, 0.95f), Color.white,
+                new Vector2(210f, -5f), new Vector2(24f, 24f));
 
             // Header text
             GameObject headerObj = new GameObject("HeaderText");
             headerObj.transform.SetParent(cardObj.transform, false);
             RectTransform headerRect = headerObj.AddComponent<RectTransform>();
-            headerRect.anchorMin = new Vector2(0f, 1f);
-            headerRect.anchorMax = new Vector2(1f, 1f);
+            headerRect.anchorMin = new Vector2(0.5f, 1f);
+            headerRect.anchorMax = new Vector2(0.5f, 1f);
             headerRect.pivot = new Vector2(0.5f, 1f);
             headerRect.anchoredPosition = new Vector2(0f, -3f);
-            headerRect.sizeDelta = new Vector2(-12f, 28f);
+            headerRect.sizeDelta = new Vector2(172f, 28f);
 
             Text headerText = headerObj.AddComponent<Text>();
             headerText.font = uiFont;
             headerText.alignment = TextAnchor.MiddleCenter;
             headerText.fontStyle = FontStyle.Bold;
-            headerText.fontSize = 13;
+            headerText.fontSize = 12;
             headerText.color = new Color(0.90f, 0.96f, 0.90f, 0.96f);
-            headerText.text = "HOLE 1  \u2022  PAR 4  \u2022  155 M";
+            int initialDistM = Mathf.RoundToInt(Vector2.Distance(FairwayContour.TeePositionXZ, FairwayContour.BasketPositionXZ));
+            headerText.text = $"HOLE {FairwayContour.HoleNumber}  \u2022  PAR {FairwayContour.HolePar}  \u2022  {initialDistM} M";
             headerText.raycastTarget = false;
 
             // Masked map viewport
@@ -816,6 +1069,9 @@ namespace DiscGolfTour.Editor
             minimapSo.FindProperty("aimLine").objectReferenceValue = aimLine;
             minimapSo.FindProperty("flightTrail").objectReferenceValue = flightTrail;
             minimapSo.FindProperty("headerText").objectReferenceValue = headerText;
+            minimapSo.FindProperty("legendText").objectReferenceValue = legendText;
+            minimapSo.FindProperty("prevHoleButton").objectReferenceValue = prevHoleBtn;
+            minimapSo.FindProperty("nextHoleButton").objectReferenceValue = nextHoleBtn;
             minimapSo.FindProperty("worldMinX").floatValue = FairwayContour.WorldMinX;
             minimapSo.FindProperty("worldMaxX").floatValue = FairwayContour.WorldMaxX;
             minimapSo.FindProperty("worldMinZ").floatValue = FairwayContour.WorldMinZ;
@@ -824,6 +1080,7 @@ namespace DiscGolfTour.Editor
 
             minimap.RefreshImmediate();
             EditorUtility.SetDirty(minimap);
+            return minimap;
         }
 
         private static void BuildPreThrowPanel(Transform canvasParent, Font uiFont, ThrowTestController controller)
@@ -911,7 +1168,7 @@ namespace DiscGolfTour.Editor
 
             // Rows 4-5: Power & Hyzer sliders
             Slider powerSlider = CreateLabeledSlider(panelObj.transform, uiFont, "Power", -142f, ThrowErrorModel.MinPowerPercent, ThrowErrorModel.MaxPowerPercent, 85f, out Text powerValText);
-            Slider hyzerSlider = CreateLabeledSlider(panelObj.transform, uiFont, "Hyzer Angle", -194f, -35f, 35f, 0f, out Text hyzerValText);
+            Slider hyzerSlider = CreateLabeledSlider(panelObj.transform, uiFont, "Hyzer Angle", -194f, ThrowTestController.MinHyzerAngleDeg, ThrowTestController.MaxHyzerAngleDeg, 0f, out Text hyzerValText);
 
             // Row 6: Action + Reset
             Button actionBtn = CreateUiButton(panelObj.transform, "ActionBtn", uiFont, "Start Throw (Space)", 13,
@@ -931,6 +1188,7 @@ namespace DiscGolfTour.Editor
 
             SerializedObject hudSo = new SerializedObject(hud);
             hudSo.FindProperty("throwController").objectReferenceValue = controller;
+            hudSo.FindProperty("panelHeaderText").objectReferenceValue = headerLabel;
             hudSo.FindProperty("behindCamButton").objectReferenceValue = behindBtn;
             hudSo.FindProperty("westCamButton").objectReferenceValue = westBtn;
             hudSo.FindProperty("topCamButton").objectReferenceValue = topBtn;

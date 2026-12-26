@@ -35,7 +35,7 @@ namespace DiscGolfTour
             HideImmediate();
         }
 
-        public void ShowSummary(int shotNumber, float shotDistanceM, float distanceToPinM, bool hitTarget, bool hitTree = false)
+        public void ShowSummary(int shotNumber, float shotDistanceM, float distanceToPinM, bool hitTarget, bool hitTree = false, string customHitTitle = null)
         {
             ResolveFallbackReferences();
 
@@ -48,7 +48,7 @@ namespace DiscGolfTour
             {
                 if (titleText != null)
                 {
-                    titleText.text = "TARGET HIT!";
+                    titleText.text = string.IsNullOrEmpty(customHitTitle) ? "TARGET HIT!" : customHitTitle;
                     titleText.color = HitTitleColor;
                 }
 

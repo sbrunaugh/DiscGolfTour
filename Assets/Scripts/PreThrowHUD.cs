@@ -12,6 +12,7 @@ namespace DiscGolfTour
     {
         [Header("Controller")]
         [SerializeField] private ThrowTestController throwController;
+        [SerializeField] private Text panelHeaderText;
 
         [Header("Camera Buttons")]
         [SerializeField] private Button behindCamButton;
@@ -123,6 +124,12 @@ namespace DiscGolfTour
             }
 
             bool isPreThrow = throwController.Phase == ThrowTestController.GameplayPhase.PreThrow;
+            bool isPutt = throwController.IsPuttingMode;
+
+            if (panelHeaderText != null)
+            {
+                panelHeaderText.text = isPutt ? "PUTT SETUP" : "SHOT SETUP";
+            }
 
             _suppressCallbacks = true;
             if (powerSlider != null)
@@ -185,7 +192,7 @@ namespace DiscGolfTour
                 {
                     case ThrowTestController.GameplayPhase.PreThrow:
                         actionButton.interactable = true;
-                        actionButtonText.text = "Start Throw (Space)";
+                        actionButtonText.text = isPutt ? "Start Putt (Space)" : "Start Throw (Space)";
                         break;
                     case ThrowTestController.GameplayPhase.MeterSeeSaw:
                         actionButton.interactable = true;
@@ -193,7 +200,7 @@ namespace DiscGolfTour
                         break;
                     case ThrowTestController.GameplayPhase.MeterTiming:
                         actionButton.interactable = true;
-                        actionButtonText.text = "Tap 2: Release";
+                        actionButtonText.text = isPutt ? "Tap: Release Putt" : "Tap 2: Release";
                         break;
                     case ThrowTestController.GameplayPhase.Landed:
                         actionButton.interactable = false;
@@ -217,7 +224,8 @@ namespace DiscGolfTour
                 {
                     int currentShot = throwController.ShotsTakenThisHole + 1;
                     string lieLabel = currentShot == 1 ? "Tee" : $"Shot {currentShot}";
-                    flightSummaryText.text = $"{lieLabel}  \u2022  {throwController.CurrentDistanceToPinM:0.0} m to Pin";
+                    string modeSuffix = isPutt ? " (Putt)" : string.Empty;
+                    flightSummaryText.text = $"{lieLabel}{modeSuffix}  \u2022  {throwController.CurrentDistanceToPinM:0.0} m to Pin";
                 }
             }
         }
@@ -227,6 +235,17 @@ namespace DiscGolfTour
             if (throwController == null)
             {
                 throwController = FindAnyObjectByType<ThrowTestController>();
+            }
+
+            if (panelHeaderText == null)
+            {
+                panelHeaderText = transform.Find("PanelHeader")?.GetComponent<Text>();
+            }
+
+            if (hyzerSlider != null)
+            {
+                hyzerSlider.minValue = ThrowTestController.MinHyzerAngleDeg;
+                hyzerSlider.maxValue = ThrowTestController.MaxHyzerAngleDeg;
             }
         }
     }

@@ -26,9 +26,25 @@ namespace DiscGolfTour
         public const float MaxAimYawDeg = 52f;
         public const float MinLaunchAngleDeg = -4f;
         public const float MaxLaunchAngleDeg = 22f;
+        public const float MinHyzerAngleDeg = -70f;
+        public const float MaxHyzerAngleDeg = 55f;
+        public const float AnimMinHyzerAngleDeg = -35f;
+        public const float AnimMaxHyzerAngleDeg = 35f;
+        public const float PuttRangeMeters = ThrowErrorModel.PuttRangeMeters;
+        public const float DefaultPuttLaunchAngleDeg = 7f;
+        public static readonly Vector3 ThrowReleasePreviewOffset = new Vector3(-0.15f, 1.38f, 0.35f);
+        public static readonly Vector3 ThrowAnhyzerReleasePreviewOffset = ThrowReleasePreviewOffset + new Vector3(0.0693f, -0.0253f, 0f);
+        public static readonly Vector3 ThrowMidHyzerReleasePreviewOffset = ThrowReleasePreviewOffset + new Vector3(-0.0218f, -0.1036f, 0f);
+        public static readonly Vector3 ThrowHyzerReleasePreviewOffset = ThrowReleasePreviewOffset + new Vector3(-0.0521f, -0.2267f, 0f);
+        public static readonly Vector3 PuttReleasePreviewOffset = new Vector3(0.034f, 1.205f, 0.731f);
 
         private const string ThrowStateName = "RHBH_Throw";
+        private const string PuttStateName = "Putt";
+        private const string PuttIdleStateName = "Putt_Idle";
         private const string IdleStateName = "Idle";
+        private const string IsPuttingAnimParam = "IsPutting";
+        private const string HyzerBlendAnimParam = "HyzerBlend";
+        private const float HyzerBlendDampRate = 16f;
         private const float WindupFallbackTimeoutSec = 1.2f;
 
         [Header("Scene References")]
@@ -41,7 +57,18 @@ namespace DiscGolfTour
         [SerializeField] private FlightPreviewRenderer flightPreview;
         [SerializeField] private ThrowMeterUI throwMeter;
         [SerializeField] private AfterShotSummaryUI afterShotSummary;
+        [SerializeField] private CourseAudioController courseAudio;
         [SerializeField] private float visualScaleMultiplier = 2.6f;
+
+        [Header("Course & Hole")]
+        [SerializeField] private int activeHoleIndex = 0;
+        [SerializeField] private Transform groundTransform;
+        [SerializeField] private GrassFieldRenderer grassField;
+        [SerializeField] private CourseTreeField treeField;
+        [SerializeField] private CourseWaterFeature waterFeature;
+        [SerializeField] private CourseTerrainController terrainController;
+        [SerializeField] private HoleMinimapUI holeMinimap;
+        [SerializeField] private Transform teePadTransform;
 
         [Header("Pre-Throw Defaults")]
         [SerializeField] private int selectedDiscIndex = DiscBagCatalog.DefaultIndex;
@@ -57,10 +84,6 @@ namespace DiscGolfTour
 
         private const float AdvanceLieDelaySec = 0.65f;
         private const float TargetHitResetDelaySec = 1.85f;
-        private const float MinPlayableX = -85f;
-        private const float MaxPlayableX = 140f;
-        private const float MinPlayableZ = -20f;
-        private const float MaxPlayableZ = 185f;
 
         private GolferAnimationEvents _animEvents;
         private Renderer _discRenderer;
@@ -89,6 +112,16 @@ namespace DiscGolfTour
         private ThrowErrorModel.MeterDifficultyParams _activeDifficulty;
         private float _lockedTiltDeg;
 
+        private int _lastPutterDiscIndex = DiscBagCatalog.DefaultPutterIndex;
+        private int _lastNonPutterDiscIndex = DiscBagCatalog.DefaultIndex;
+        private float _lastThrowPowerPercent = 85f;
+        private bool _wasPuttingMode;
+        private bool _queuedIsPutt;
+        private bool _hasIsPuttingAnimParam;
+        private bool _hasHyzerBlendAnimParam;
+        private float _currentAnimHyzerBlend;
+        private float _lockedShotHyzerDeg;
+
         private DiscProperties _queuedDisc;
         private float _queuedAimYawDeg;
         private float _queuedLaunchAngleDeg;
@@ -106,12 +139,61 @@ namespace DiscGolfTour
         private float _lastApexM;
 
         public GameplayPhase Phase => _phase;
+        public int ActiveHoleIndex => CourseHoleCatalog.WrapHoleIndex(activeHoleIndex);
+        public int HoleCount => CourseHoleCatalog.HoleCount;
+        public bool IsPuttingMode => CurrentDistanceToPinM <= PuttRangeMeters;
+
+        public static Vector3 GetPreviewReleaseLocalOffset(bool isPutt, float hyzerAngleDeg = 0f)
+        {
+            if (isPutt)
+            {
+                return PuttReleasePreviewOffset;
+            }
+
+            float blend = HyzerAngleToBlend(hyzerAngleDeg);
+            if (blend < 0f)
+            {
+                return Vector3.Lerp(ThrowReleasePreviewOffset, ThrowAnhyzerReleasePreviewOffset, -blend);
+            }
+
+            if (blend <= 0.5f)
+            {
+                return Vector3.Lerp(ThrowReleasePreviewOffset, ThrowMidHyzerReleasePreviewOffset, blend / 0.5f);
+            }
+
+            return Vector3.Lerp(ThrowMidHyzerReleasePreviewOffset, ThrowHyzerReleasePreviewOffset, (blend - 0.5f) / 0.5f);
+        }
+
+        public static float HyzerAngleToBlend(float hyzerAngleDeg)
+        {
+            if (hyzerAngleDeg < 0f)
+            {
+                return -Mathf.Clamp01(hyzerAngleDeg / AnimMinHyzerAngleDeg);
+            }
+
+            return Mathf.Clamp01(hyzerAngleDeg / AnimMaxHyzerAngleDeg);
+        }
+
         public int SelectedDiscIndex
         {
             get => selectedDiscIndex;
             set
             {
                 int wrapped = ((value % DiscBagCatalog.Count) + DiscBagCatalog.Count) % DiscBagCatalog.Count;
+                if (IsPuttingMode && !DiscBagCatalog.IsPutter(wrapped))
+                {
+                    wrapped = _lastPutterDiscIndex;
+                }
+
+                if (DiscBagCatalog.IsPutter(wrapped))
+                {
+                    _lastPutterDiscIndex = wrapped;
+                }
+                else
+                {
+                    _lastNonPutterDiscIndex = wrapped;
+                }
+
                 if (selectedDiscIndex != wrapped)
                 {
                     selectedDiscIndex = wrapped;
@@ -157,6 +239,11 @@ namespace DiscGolfTour
             set
             {
                 float clamped = Mathf.Clamp(value, ThrowErrorModel.MinPowerPercent, ThrowErrorModel.MaxPowerPercent);
+                if (!IsPuttingMode)
+                {
+                    _lastThrowPowerPercent = clamped;
+                }
+
                 if (Mathf.Abs(intendedPowerPercent - clamped) > 1e-4f)
                 {
                     intendedPowerPercent = clamped;
@@ -170,7 +257,7 @@ namespace DiscGolfTour
             get => intendedHyzerAngleDeg;
             set
             {
-                float clamped = Mathf.Clamp(value, -35f, 35f);
+                float clamped = Mathf.Clamp(value, MinHyzerAngleDeg, MaxHyzerAngleDeg);
                 if (Mathf.Abs(intendedHyzerAngleDeg - clamped) > 1e-4f)
                 {
                     intendedHyzerAngleDeg = clamped;
@@ -217,16 +304,95 @@ namespace DiscGolfTour
             EnsureFollowCam();
             EnsureTrailOnHiddenLayer();
 
-            Vector3 initialPos = playerTransform != null ? playerTransform.position : Vector3.zero;
-            initialPos.y = SampleGroundHeight(initialPos.x, initialPos.z);
-            _teeOriginWorld = initialPos;
-            _currentLieWorld = initialPos;
-            _shotStartLieWorld = initialPos;
-            _baseLieYawDeg = ComputeYawTowardTargetDeg(_currentLieWorld, isTeeShot: true);
             _activeCameraPreset = 0;
-
             ApplySelectedDiscVisuals();
+            LoadHole(activeHoleIndex);
+        }
+
+        public void CycleHole(int delta)
+        {
+            if (CourseHoleCatalog.HoleCount <= 1)
+            {
+                return;
+            }
+
+            LoadHole(activeHoleIndex + delta);
+        }
+
+        public void LoadHole(int holeIndex)
+        {
+            EnsureSceneReferences();
+            activeHoleIndex = CourseHoleCatalog.WrapHoleIndex(holeIndex);
+            FairwayContour.SetActiveHole(activeHoleIndex, forceRebuild: true);
+
+            CourseHoleDefinition hole = FairwayContour.ActiveHole;
+
+            if (groundTransform != null)
+            {
+                groundTransform.SetPositionAndRotation(
+                    new Vector3(hole.GroundCenterXZ.x, 0f, hole.GroundCenterXZ.y),
+                    Quaternion.identity);
+                groundTransform.localScale = new Vector3(hole.GroundPlaneScaleXZ.x, 1f, hole.GroundPlaneScaleXZ.y);
+            }
+
+            if (terrainController != null)
+            {
+                terrainController.RebuildForActiveHole();
+            }
+
+            float teeGroundY = SampleGroundHeight(hole.TeePositionXZ.x, hole.TeePositionXZ.y);
+            Vector3 teeWorld = new Vector3(hole.TeePositionXZ.x, teeGroundY, hole.TeePositionXZ.y);
+
+            if (teePadTransform != null)
+            {
+                teePadTransform.SetPositionAndRotation(
+                    new Vector3(hole.TeePositionXZ.x, teeGroundY, hole.TeePositionXZ.y + 0.20f),
+                    Quaternion.identity);
+            }
+
+            GameObject legacyPad = GameObject.Find("TeePad");
+            if (legacyPad != null && legacyPad.transform != teePadTransform)
+            {
+                legacyPad.transform.SetPositionAndRotation(
+                    new Vector3(hole.TeePositionXZ.x, teeGroundY + 0.002f, hole.TeePositionXZ.y + 0.20f),
+                    Quaternion.identity);
+            }
+
+            if (targetTransform != null)
+            {
+                float basketGroundY = SampleGroundHeight(hole.BasketPositionXZ.x, hole.BasketPositionXZ.y);
+                targetTransform.position = new Vector3(hole.BasketPositionXZ.x, basketGroundY + 1f, hole.BasketPositionXZ.y);
+            }
+
+            if (grassField != null)
+            {
+                grassField.ApplyActiveHoleLayout();
+            }
+
+            if (treeField != null)
+            {
+                treeField.GenerateForActiveHole();
+                treeField.RebuildTrees();
+            }
+
+            if (waterFeature != null)
+            {
+                waterFeature.RebuildForActiveHole();
+            }
+
+            Physics.SyncTransforms();
+
+            _teeOriginWorld = teeWorld;
+            _currentLieWorld = teeWorld;
+            _shotStartLieWorld = teeWorld;
+            _baseLieYawDeg = ComputeYawTowardTargetDeg(_currentLieWorld, isTeeShot: true);
+
             ResetDisc();
+
+            if (holeMinimap != null)
+            {
+                holeMinimap.ForceRebuildMap();
+            }
         }
 
         private void OnDestroy()
@@ -256,6 +422,8 @@ namespace DiscGolfTour
                 playerAnimator.speed = AnimSpeed;
             }
 
+            UpdateAnimatorHyzerBlend(immediate: false);
+
             if (playerTransform != null)
             {
                 float activeYaw = ActiveAimYawDeg;
@@ -269,7 +437,14 @@ namespace DiscGolfTour
                 {
                     if (_postLandTimerSec >= TargetHitResetDelaySec)
                     {
-                        ResetDisc();
+                        if (CourseHoleCatalog.HoleCount > 1)
+                        {
+                            CycleHole(1);
+                        }
+                        else
+                        {
+                            ResetDisc();
+                        }
                     }
                 }
                 else if (_lieAdvancePending && _postLandTimerSec >= AdvanceLieDelaySec)
@@ -364,7 +539,7 @@ namespace DiscGolfTour
                 return;
             }
 
-            SelectedDiscIndex = selectedDiscIndex + delta;
+            SelectedDiscIndex = DiscBagCatalog.GetNextDiscIndex(selectedDiscIndex, delta, IsPuttingMode);
         }
 
         public void SetCameraPreset(int index)
@@ -408,7 +583,14 @@ namespace DiscGolfTour
 
             if (_phase == GameplayPhase.PreThrow)
             {
-                BeginMeterStage1();
+                if (IsPuttingMode)
+                {
+                    BeginPuttTiming();
+                }
+                else
+                {
+                    BeginMeterStage1();
+                }
             }
             else if (_phase == GameplayPhase.MeterSeeSaw)
             {
@@ -438,7 +620,6 @@ namespace DiscGolfTour
             _shotStartLieWorld = _teeOriginWorld;
             _baseLieYawDeg = ComputeYawTowardTargetDeg(_currentLieWorld, isTeeShot: true);
             intendedAimYawDeg = 0f;
-            intendedLaunchAngleDeg = 9f;
             _queuedAimYawDeg = _baseLieYawDeg;
 
             if (trailRenderer != null)
@@ -454,6 +635,7 @@ namespace DiscGolfTour
                     Quaternion.Euler(0f, _baseLieYawDeg, 0f));
             }
 
+            SyncShotModeForCurrentLie(resetToTee: true);
             SetCameraPreset(_activeCameraPreset);
 
             if (afterShotSummary != null)
@@ -461,14 +643,7 @@ namespace DiscGolfTour
                 afterShotSummary.HideImmediate();
             }
 
-            if (playerAnimator != null &&
-                playerAnimator.runtimeAnimatorController != null &&
-                playerAnimator.HasState(0, Animator.StringToHash(IdleStateName)))
-            {
-                playerAnimator.enabled = true;
-                playerAnimator.Play(IdleStateName, 0, 0f);
-                playerAnimator.Update(0f);
-            }
+            PlayCurrentIdleAnimation();
 
             UpdateHeldDiscPosition();
 
@@ -534,6 +709,21 @@ namespace DiscGolfTour
                 return;
             }
 
+            if (keyboard != null)
+            {
+                if (keyboard.pageUpKey.wasPressedThisFrame)
+                {
+                    CycleHole(-1);
+                    return;
+                }
+
+                if (keyboard.pageDownKey.wasPressedThisFrame)
+                {
+                    CycleHole(1);
+                    return;
+                }
+            }
+
             bool actionPressed =
                 (keyboard != null && keyboard.spaceKey.wasPressedThisFrame) ||
                 (gamepad != null && gamepad.buttonSouth.wasPressedThisFrame);
@@ -582,8 +772,61 @@ namespace DiscGolfTour
             if (Mathf.Abs(hyzerDelta) > 1e-4f) IntendedHyzerAngleDeg += hyzerDelta * 30f * dt;
         }
 
+        public void MoveLieToWorldPosition(Vector3 worldPos)
+        {
+            float clampedX = Mathf.Clamp(worldPos.x, FairwayContour.PlayableMinX, FairwayContour.PlayableMaxX);
+            float clampedZ = Mathf.Clamp(worldPos.z, FairwayContour.PlayableMinZ, FairwayContour.PlayableMaxZ);
+            float groundY = SampleGroundHeight(clampedX, clampedZ);
+
+            _currentLieWorld = new Vector3(clampedX, groundY, clampedZ);
+            _baseLieYawDeg = ComputeYawTowardTargetDeg(_currentLieWorld, isTeeShot: false);
+            intendedAimYawDeg = 0f;
+            _queuedAimYawDeg = _baseLieYawDeg;
+
+            _flightLine = null;
+            _currentIndex = 0;
+            _flightElapsedSec = 0f;
+            _windupElapsedSec = 0f;
+            _phase = GameplayPhase.PreThrow;
+
+            if (trailRenderer != null)
+            {
+                trailRenderer.emitting = false;
+                trailRenderer.Clear();
+            }
+
+            if (followCam != null)
+            {
+                followCam.Hide();
+            }
+
+            if (playerTransform != null)
+            {
+                playerTransform.SetPositionAndRotation(
+                    _currentLieWorld,
+                    Quaternion.Euler(0f, _baseLieYawDeg, 0f));
+            }
+
+            SyncShotModeForCurrentLie(resetToTee: false);
+            SetCameraPreset(_activeCameraPreset);
+
+            PlayCurrentIdleAnimation();
+
+            UpdateHeldDiscPosition();
+
+            if (flightPreview != null)
+            {
+                flightPreview.SetVisible(true);
+            }
+
+            RefreshPreThrowVisuals();
+        }
+
         private void BeginMeterStage1()
         {
+            _queuedIsPutt = false;
+            _lockedShotHyzerDeg = intendedHyzerAngleDeg;
+            UpdateAnimatorHyzerBlend(immediate: true);
             DiscPreset preset = SelectedDisc;
             _activeDifficulty = ThrowErrorModel.ComputeDifficulty(intendedPowerPercent, preset.Properties.Speed);
             _queuedAimYawDeg = _baseLieYawDeg + intendedAimYawDeg;
@@ -616,6 +859,46 @@ namespace DiscGolfTour
             }
         }
 
+        private void BeginPuttTiming()
+        {
+            if (!DiscBagCatalog.IsPutter(selectedDiscIndex))
+            {
+                selectedDiscIndex = _lastPutterDiscIndex;
+                ApplySelectedDiscVisuals();
+            }
+
+            _queuedIsPutt = true;
+            _activeDifficulty = ThrowErrorModel.ComputePuttDifficulty(intendedPowerPercent, CurrentDistanceToPinM);
+            _queuedAimYawDeg = _baseLieYawDeg + intendedAimYawDeg;
+            _lockedTiltDeg = intendedHyzerAngleDeg;
+
+            if (afterShotSummary != null)
+            {
+                afterShotSummary.FadeOut();
+            }
+
+            if (trailRenderer != null)
+            {
+                trailRenderer.emitting = false;
+                trailRenderer.Clear();
+            }
+
+            if (followCam != null)
+            {
+                followCam.Hide();
+            }
+
+            if (throwMeter != null)
+            {
+                throwMeter.BeginPuttTiming(intendedHyzerAngleDeg, _activeDifficulty);
+                _phase = GameplayPhase.MeterTiming;
+            }
+            else
+            {
+                CommitThrowWithErrors(0f);
+            }
+        }
+
         private void LockStage1BeginStage2()
         {
             if (throwMeter != null)
@@ -641,14 +924,31 @@ namespace DiscGolfTour
             DiscPreset preset = SelectedDisc;
             _queuedDisc = preset.Properties;
 
-            ThrowErrorModel.PowerToSpeedAndSpin(intendedPowerPercent, out float speedMps, out float spinRate);
-            ThrowErrorModel.PerturbedThrowAngles perturbed = ThrowErrorModel.Evaluate(
-                intendedAimYawDeg,
-                intendedLaunchAngleDeg,
-                intendedHyzerAngleDeg,
-                _lockedTiltDeg,
-                lockedPuckNorm,
-                _activeDifficulty);
+            float speedMps;
+            float spinRate;
+            ThrowErrorModel.PerturbedThrowAngles perturbed;
+
+            if (_queuedIsPutt)
+            {
+                ThrowErrorModel.PowerToPuttSpeedAndSpin(intendedPowerPercent, out speedMps, out spinRate);
+                perturbed = ThrowErrorModel.EvaluatePutt(
+                    intendedAimYawDeg,
+                    intendedLaunchAngleDeg,
+                    intendedHyzerAngleDeg,
+                    lockedPuckNorm,
+                    _activeDifficulty);
+            }
+            else
+            {
+                ThrowErrorModel.PowerToSpeedAndSpin(intendedPowerPercent, out speedMps, out spinRate);
+                perturbed = ThrowErrorModel.Evaluate(
+                    intendedAimYawDeg,
+                    intendedLaunchAngleDeg,
+                    intendedHyzerAngleDeg,
+                    _lockedTiltDeg,
+                    lockedPuckNorm,
+                    _activeDifficulty);
+            }
 
             _queuedAimYawDeg = _baseLieYawDeg + perturbed.FinalAimYawDeg;
             _queuedLaunchAngleDeg = perturbed.FinalLaunchAngleDeg;
@@ -677,14 +977,17 @@ namespace DiscGolfTour
                 playerTransform.rotation = Quaternion.Euler(0f, _queuedAimYawDeg, 0f);
             }
 
+            UpdateAnimatorHyzerBlend(immediate: true);
+
+            string stateName = _queuedIsPutt ? PuttStateName : ThrowStateName;
             if (playerAnimator != null &&
                 playerAnimator.runtimeAnimatorController != null &&
-                playerAnimator.HasState(0, Animator.StringToHash(ThrowStateName)))
+                playerAnimator.HasState(0, Animator.StringToHash(stateName)))
             {
                 playerAnimator.enabled = true;
                 _phase = GameplayPhase.WindingUp;
                 UpdateHeldDiscPosition();
-                playerAnimator.CrossFadeInFixedTime(ThrowStateName, 0.05f, 0, 0f);
+                playerAnimator.CrossFadeInFixedTime(stateName, 0.05f, 0, 0f);
             }
             else
             {
@@ -707,6 +1010,15 @@ namespace DiscGolfTour
             _flightHitTree = false;
             Vector3 worldRelease = GetReleaseWorldPosition();
 
+            if (courseAudio != null)
+            {
+                float powerNorm = Mathf.InverseLerp(
+                    ThrowErrorModel.MinPowerPercent,
+                    ThrowErrorModel.MaxPowerPercent,
+                    intendedPowerPercent);
+                courseAudio.PlayDiscReleaseSnap(worldRelease, powerNorm, _queuedIsPutt);
+            }
+
             var throwParams = new ThrowParameters(
                 releasePosition: ToSystem(worldRelease),
                 aimYawRad: _queuedAimYawDeg * Mathf.Deg2Rad,
@@ -716,7 +1028,11 @@ namespace DiscGolfTour
                 speedMps: _queuedThrowSpeedMps,
                 spinRateRadPerSec: _queuedSpinRateRadPerSec);
 
-            _flightLine = FlightSimulator.CalculateLaunch(throwParams, _queuedDisc);
+            _flightLine = FlightSimulator.CalculateLaunch(
+                throwParams,
+                _queuedDisc,
+                UnityTerrainGroundSurface.Shared,
+                includeGroundPlay: true);
             ResolveFlightCollisions();
             _currentIndex = 0;
             _flightElapsedSec = 0f;
@@ -746,6 +1062,101 @@ namespace DiscGolfTour
             }
         }
 
+        private void SyncShotModeForCurrentLie(bool resetToTee)
+        {
+            bool putting = IsPuttingMode;
+            if (putting)
+            {
+                if (!DiscBagCatalog.IsPutter(selectedDiscIndex))
+                {
+                    _lastNonPutterDiscIndex = selectedDiscIndex;
+                    selectedDiscIndex = _lastPutterDiscIndex;
+                    ApplySelectedDiscVisuals();
+                }
+
+                intendedLaunchAngleDeg = DefaultPuttLaunchAngleDeg;
+                intendedHyzerAngleDeg = 0f;
+                intendedPowerPercent = ThrowErrorModel.RecommendPuttPowerPercent(CurrentDistanceToPinM);
+            }
+            else
+            {
+                if (_wasPuttingMode || resetToTee)
+                {
+                    if (DiscBagCatalog.IsPutter(selectedDiscIndex) && _wasPuttingMode)
+                    {
+                        selectedDiscIndex = _lastNonPutterDiscIndex;
+                        ApplySelectedDiscVisuals();
+                    }
+
+                    intendedPowerPercent = _lastThrowPowerPercent;
+                }
+
+                intendedLaunchAngleDeg = 9f;
+            }
+
+            _wasPuttingMode = putting;
+            SetAnimatorPuttingFlag(putting);
+        }
+
+        private void SetAnimatorPuttingFlag(bool isPutting)
+        {
+            if (playerAnimator != null && _hasIsPuttingAnimParam)
+            {
+                playerAnimator.SetBool(IsPuttingAnimParam, isPutting);
+            }
+        }
+
+        private void UpdateAnimatorHyzerBlend(bool immediate)
+        {
+            float targetBlend;
+            if (_phase == GameplayPhase.PreThrow)
+            {
+                targetBlend = IsPuttingMode ? 0f : HyzerAngleToBlend(intendedHyzerAngleDeg);
+            }
+            else
+            {
+                targetBlend = _queuedIsPutt ? 0f : HyzerAngleToBlend(_lockedShotHyzerDeg);
+            }
+
+            if (immediate || Time.deltaTime <= 0f)
+            {
+                _currentAnimHyzerBlend = targetBlend;
+            }
+            else
+            {
+                float t = 1f - Mathf.Exp(-HyzerBlendDampRate * Time.deltaTime);
+                _currentAnimHyzerBlend = Mathf.Lerp(_currentAnimHyzerBlend, targetBlend, t);
+            }
+
+            if (playerAnimator != null && _hasHyzerBlendAnimParam)
+            {
+                playerAnimator.SetFloat(HyzerBlendAnimParam, _currentAnimHyzerBlend);
+            }
+        }
+
+        private void PlayCurrentIdleAnimation()
+        {
+            bool putting = IsPuttingMode;
+            SetAnimatorPuttingFlag(putting);
+            UpdateAnimatorHyzerBlend(immediate: true);
+
+            if (playerAnimator == null || playerAnimator.runtimeAnimatorController == null)
+            {
+                return;
+            }
+
+            string idleState = putting && playerAnimator.HasState(0, Animator.StringToHash(PuttIdleStateName))
+                ? PuttIdleStateName
+                : IdleStateName;
+
+            if (playerAnimator.HasState(0, Animator.StringToHash(idleState)))
+            {
+                playerAnimator.enabled = true;
+                playerAnimator.Play(idleState, 0, 0f);
+                playerAnimator.Update(0f);
+            }
+        }
+
         private void RefreshPreThrowVisuals()
         {
             if (_phase != GameplayPhase.PreThrow)
@@ -753,12 +1164,30 @@ namespace DiscGolfTour
                 return;
             }
 
+            bool putting = IsPuttingMode;
+            SetAnimatorPuttingFlag(putting);
+            if (putting && !DiscBagCatalog.IsPutter(selectedDiscIndex))
+            {
+                _lastNonPutterDiscIndex = selectedDiscIndex;
+                selectedDiscIndex = _lastPutterDiscIndex;
+                ApplySelectedDiscVisuals();
+            }
+
             DiscPreset preset = SelectedDisc;
-            ThrowErrorModel.MeterDifficultyParams diff = ThrowErrorModel.ComputeDifficulty(intendedPowerPercent, preset.Properties.Speed);
+            ThrowErrorModel.MeterDifficultyParams diff = putting
+                ? ThrowErrorModel.ComputePuttDifficulty(intendedPowerPercent, CurrentDistanceToPinM)
+                : ThrowErrorModel.ComputeDifficulty(intendedPowerPercent, preset.Properties.Speed);
 
             if (throwMeter != null)
             {
-                throwMeter.ConfigurePreThrow(intendedHyzerAngleDeg, diff);
+                if (putting)
+                {
+                    throwMeter.ConfigurePreThrowPutt(intendedHyzerAngleDeg, diff);
+                }
+                else
+                {
+                    throwMeter.ConfigurePreThrow(intendedHyzerAngleDeg, diff);
+                }
             }
 
             if (flightPreview != null)
@@ -770,7 +1199,8 @@ namespace DiscGolfTour
                     _baseLieYawDeg + intendedAimYawDeg,
                     intendedLaunchAngleDeg,
                     intendedHyzerAngleDeg,
-                    intendedPowerPercent);
+                    intendedPowerPercent,
+                    isPutt: putting);
             }
         }
 
@@ -858,7 +1288,14 @@ namespace DiscGolfTour
 
             if (afterShotSummary != null)
             {
-                afterShotSummary.ShowSummary(_shotsTakenThisHole, _lastDistanceM, _lastToPinM, _flightHitsTarget, _flightHitTree);
+                string hitTitle = null;
+                if (_flightHitsTarget && CourseHoleCatalog.HoleCount > 1)
+                {
+                    CourseHoleDefinition nextHole = CourseHoleCatalog.GetHole(activeHoleIndex + 1);
+                    hitTitle = $"HOLE {FairwayContour.HoleNumber} COMPLETE!  \u2022  NEXT: HOLE {nextHole.HoleNumber}";
+                }
+
+                afterShotSummary.ShowSummary(_shotsTakenThisHole, _lastDistanceM, _lastToPinM, _flightHitsTarget, _flightHitTree, hitTitle);
             }
         }
 
@@ -870,14 +1307,13 @@ namespace DiscGolfTour
                 landedPos = ToUnity(_flightLine[_flightLine.Count - 1].State.Position);
             }
 
-            float clampedX = Mathf.Clamp(landedPos.x, MinPlayableX, MaxPlayableX);
-            float clampedZ = Mathf.Clamp(landedPos.z, MinPlayableZ, MaxPlayableZ);
+            float clampedX = Mathf.Clamp(landedPos.x, FairwayContour.PlayableMinX, FairwayContour.PlayableMaxX);
+            float clampedZ = Mathf.Clamp(landedPos.z, FairwayContour.PlayableMinZ, FairwayContour.PlayableMaxZ);
             float groundY = SampleGroundHeight(clampedX, clampedZ);
 
             _currentLieWorld = new Vector3(clampedX, groundY, clampedZ);
             _baseLieYawDeg = ComputeYawTowardTargetDeg(_currentLieWorld, isTeeShot: false);
             intendedAimYawDeg = 0f;
-            intendedLaunchAngleDeg = 9f;
             _queuedAimYawDeg = _baseLieYawDeg;
 
             _flightLine = null;
@@ -904,16 +1340,10 @@ namespace DiscGolfTour
                     Quaternion.Euler(0f, _baseLieYawDeg, 0f));
             }
 
+            SyncShotModeForCurrentLie(resetToTee: false);
             SetCameraPreset(_activeCameraPreset);
 
-            if (playerAnimator != null &&
-                playerAnimator.runtimeAnimatorController != null &&
-                playerAnimator.HasState(0, Animator.StringToHash(IdleStateName)))
-            {
-                playerAnimator.enabled = true;
-                playerAnimator.Play(IdleStateName, 0, 0f);
-                playerAnimator.Update(0f);
-            }
+            PlayCurrentIdleAnimation();
 
             UpdateHeldDiscPosition();
 
@@ -1000,7 +1430,7 @@ namespace DiscGolfTour
                     tumbled.Add(_flightLine[k]);
                 }
 
-                AppendTreeTumblePoints(tumbled, aPt, bPt, treeT, treeHit, treeZone);
+                AppendTreeTumblePoints(tumbled, aPt, bPt, treeT, treeHit, treeZone, isGroundHit: aPt.Phase == FlightPhase.Rolling || aPt.Phase == FlightPhase.Sliding);
                 _flightLine = tumbled;
                 return;
             }
@@ -1134,7 +1564,8 @@ namespace DiscGolfTour
             FlightPoint bPt,
             float treeT,
             RaycastHit treeHit,
-            TreePartZone treeZone)
+            TreePartZone treeZone,
+            bool isGroundHit = false)
         {
             float curTime = Mathf.Lerp(aPt.TimeSec, bPt.TimeSec, treeT);
             Vector3 pos = Vector3.Lerp(ToUnity(aPt.State.Position), ToUnity(bPt.State.Position), treeT);
@@ -1199,7 +1630,9 @@ namespace DiscGolfTour
             float horizDrag = isFoliage ? 4.2f : 3.6f;
 
             Vector2 velXZ = dropDirXZ * horizSpeed;
-            float velY = Mathf.Clamp(incomingVel.y * 0.12f, -1.5f, 0.30f) - 0.35f;
+            float velY = isGroundHit
+                ? Mathf.Min(0f, incomingVel.y * 0.12f)
+                : Mathf.Clamp(incomingVel.y * 0.12f, -1.5f, 0.30f) - 0.35f;
 
             Vector3 inDir = incomingSpeed > 0.05f ? incomingVel / incomingSpeed : Vector3.forward;
             Vector3 tumbleAxis = Vector3.Cross(Vector3.up, inDir);
@@ -1421,6 +1854,23 @@ namespace DiscGolfTour
             if (playerAnimator != null)
             {
                 playerAnimator.enabled = true;
+                _hasIsPuttingAnimParam = false;
+                _hasHyzerBlendAnimParam = false;
+                AnimatorControllerParameter[] animParams = playerAnimator.parameters;
+                for (int i = 0; i < animParams.Length; i++)
+                {
+                    if (animParams[i].name == IsPuttingAnimParam &&
+                        animParams[i].type == AnimatorControllerParameterType.Bool)
+                    {
+                        _hasIsPuttingAnimParam = true;
+                    }
+                    else if (animParams[i].name == HyzerBlendAnimParam &&
+                             animParams[i].type == AnimatorControllerParameterType.Float)
+                    {
+                        _hasHyzerBlendAnimParam = true;
+                    }
+                }
+
                 _animEvents = playerAnimator.GetComponent<GolferAnimationEvents>();
                 if (_animEvents == null)
                 {
@@ -1453,6 +1903,54 @@ namespace DiscGolfTour
             if (afterShotSummary == null)
             {
                 afterShotSummary = FindAnyObjectByType<AfterShotSummaryUI>();
+            }
+
+            if (courseAudio == null)
+            {
+                courseAudio = FindAnyObjectByType<CourseAudioController>();
+            }
+
+            if (groundTransform == null)
+            {
+                GameObject groundObj = GameObject.Find("Ground");
+                if (groundObj != null)
+                {
+                    groundTransform = groundObj.transform;
+                }
+            }
+
+            if (grassField == null)
+            {
+                grassField = FindAnyObjectByType<GrassFieldRenderer>();
+            }
+
+            if (treeField == null)
+            {
+                treeField = FindAnyObjectByType<CourseTreeField>();
+            }
+
+            if (waterFeature == null)
+            {
+                waterFeature = FindAnyObjectByType<CourseWaterFeature>();
+            }
+
+            if (terrainController == null)
+            {
+                terrainController = FindAnyObjectByType<CourseTerrainController>();
+            }
+
+            if (holeMinimap == null)
+            {
+                holeMinimap = FindAnyObjectByType<HoleMinimapUI>();
+            }
+
+            if (teePadTransform == null)
+            {
+                ConcreteTeePad concretePad = FindAnyObjectByType<ConcreteTeePad>();
+                if (concretePad != null)
+                {
+                    teePadTransform = concretePad.transform;
+                }
             }
         }
 

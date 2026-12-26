@@ -3,7 +3,11 @@
 
 TEXTURE2D(_DgtFairwayMap);
 SAMPLER(sampler_DgtFairwayMap);
+TEXTURE2D(_DgtWaterMap);
+SAMPLER(sampler_DgtWaterMap);
 float4 _DgtFairwayBounds; // xy = minXZ, zw = invSizeXZ
+float _DgtHasWater;
+float _DgtObLineOffsetM;
 
 float DgtHash21(float2 p)
 {
@@ -76,6 +80,22 @@ void DgtSampleFairwayMap(float2 worldXZ, out float sd, out float progressM, out 
     sd = sampled.r;
     progressM = sampled.g;
     distToBasket = sampled.b;
+}
+
+float DgtSampleWaterSignedDistance(float2 worldXZ)
+{
+    if (_DgtHasWater < 0.5)
+    {
+        return -100.0;
+    }
+
+    float2 uv = (worldXZ - _DgtFairwayBounds.xy) * _DgtFairwayBounds.zw;
+    if (uv.x <= 0.001 || uv.x >= 0.999 || uv.y <= 0.001 || uv.y >= 0.999)
+    {
+        return -100.0;
+    }
+
+    return SAMPLE_TEXTURE2D_LOD(_DgtWaterMap, sampler_DgtWaterMap, uv, 0).r;
 }
 
 float3 EvaluateCourseGroundPalette(

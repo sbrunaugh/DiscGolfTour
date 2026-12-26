@@ -40,6 +40,7 @@ namespace DiscGolfTour
         private float _lastLaunch;
         private float _lastHyzer;
         private float _lastPower;
+        private bool _lastIsPutt;
 
         private readonly List<Vector3> _simPositions = new List<Vector3>(1024);
         private readonly List<Quaternion> _simOrientations = new List<Quaternion>(1024);
@@ -132,7 +133,8 @@ namespace DiscGolfTour
             float aimYawDeg,
             float launchDeg,
             float hyzerDeg,
-            float powerPercent)
+            float powerPercent,
+            bool isPutt = false)
         {
             EnsureComponents();
             if (gameObject.layer != FollowCamController.HiddenTrailLayer)
@@ -151,7 +153,8 @@ namespace DiscGolfTour
                 Mathf.Abs(aimYawDeg - _lastYaw) < 1e-3f &&
                 Mathf.Abs(launchDeg - _lastLaunch) < 1e-3f &&
                 Mathf.Abs(hyzerDeg - _lastHyzer) < 1e-3f &&
-                Mathf.Abs(powerPercent - _lastPower) < 1e-3f)
+                Mathf.Abs(powerPercent - _lastPower) < 1e-3f &&
+                isPutt == _lastIsPutt)
             {
                 return;
             }
@@ -168,9 +171,19 @@ namespace DiscGolfTour
             _lastLaunch = launchDeg;
             _lastHyzer = hyzerDeg;
             _lastPower = powerPercent;
+            _lastIsPutt = isPutt;
 
-            Vector3 origin = throwOriginWorld + Quaternion.Euler(0f, aimYawDeg, 0f) * new Vector3(-0.15f, 1.38f, 0.35f);
-            ThrowErrorModel.PowerToSpeedAndSpin(powerPercent, out float speedMps, out float spinRate);
+            Vector3 origin = throwOriginWorld + Quaternion.Euler(0f, aimYawDeg, 0f) * ThrowTestController.GetPreviewReleaseLocalOffset(isPutt, hyzerDeg);
+            float speedMps;
+            float spinRate;
+            if (isPutt)
+            {
+                ThrowErrorModel.PowerToPuttSpeedAndSpin(powerPercent, out speedMps, out spinRate);
+            }
+            else
+            {
+                ThrowErrorModel.PowerToSpeedAndSpin(powerPercent, out speedMps, out spinRate);
+            }
 
             var throwParams = new ThrowParameters(
                 releasePosition: new SysVec3(origin.x, origin.y, origin.z),
@@ -181,16 +194,13 @@ namespace DiscGolfTour
                 speedMps: speedMps,
                 spinRateRadPerSec: spinRate);
 
-            float minSimY = Terrain.activeTerrain != null
-                ? Terrain.activeTerrain.GetPosition().y - 10f
-                : 0f;
-
             IReadOnlyList<FlightPoint> line = FlightSimulator.CalculateLaunch(
                 throwParams,
                 disc,
+                UnityTerrainGroundSurface.Shared,
+                includeGroundPlay: false,
                 stepIntervalSec: 1f / 120f,
-                maxDurationSec: 15f,
-                minHeightY: minSimY);
+                maxDurationSec: 15f);
 
             if (line == null || line.Count < 2)
             {

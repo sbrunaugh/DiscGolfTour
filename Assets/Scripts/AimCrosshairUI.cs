@@ -147,9 +147,11 @@ namespace DiscGolfTour
             float launchDeg = throwController.IntendedLaunchAngleDeg;
             Vector3 baseOrigin = throwController.ThrowOriginWorld;
 
+            Vector3 releaseLocalOffset = ThrowTestController.GetPreviewReleaseLocalOffset(throwController.IsPuttingMode);
+
             for (int iter = 0; iter < 2; iter++)
             {
-                Vector3 releaseOrigin = baseOrigin + Quaternion.Euler(0f, yawGuessDeg, 0f) * new Vector3(-0.15f, 1.38f, 0.35f);
+                Vector3 releaseOrigin = baseOrigin + Quaternion.Euler(0f, yawGuessDeg, 0f) * releaseLocalOffset;
                 Vector3 m = ray.origin - releaseOrigin;
                 float b = Vector3.Dot(m, u);
                 float c = m.sqrMagnitude - AimDistanceMeters * AimDistanceMeters;
@@ -233,7 +235,7 @@ namespace DiscGolfTour
             float worldYawDeg = throwController.BaseLieYawDeg + throwController.IntendedAimYawDeg;
             float launchDeg = throwController.IntendedLaunchAngleDeg;
             Vector3 releaseOrigin = throwController.ThrowOriginWorld
-                + Quaternion.Euler(0f, worldYawDeg, 0f) * new Vector3(-0.15f, 1.38f, 0.35f);
+                + Quaternion.Euler(0f, worldYawDeg, 0f) * ThrowTestController.GetPreviewReleaseLocalOffset(throwController.IsPuttingMode);
             float yawRad = worldYawDeg * Mathf.Deg2Rad;
             float launchRad = launchDeg * Mathf.Deg2Rad;
             Vector3 dir = new Vector3(

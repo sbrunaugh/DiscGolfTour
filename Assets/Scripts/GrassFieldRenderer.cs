@@ -54,6 +54,7 @@ namespace DiscGolfTour
         private readonly List<Matrix4x4> _scratchRough = new List<Matrix4x4>(MaxInstancesPerBatch);
         private readonly List<long> _evictKeys = new List<long>(256);
         private int _renderTick;
+        private int _lastFairwayRevision = -1;
 
         private Mesh _fairwayLod0Mesh;
         private Mesh _fairwayLod1Mesh;
@@ -93,6 +94,20 @@ namespace DiscGolfTour
             ClearCache();
         }
 
+        public void ApplyActiveHoleLayout()
+        {
+            CourseHoleDefinition hole = FairwayContour.ActiveHole;
+            fieldCenterXZ = hole.GrassFieldCenterXZ;
+            fieldSizeXZ = hole.GrassFieldSizeXZ;
+            teePadClearRect = new Rect(
+                hole.TeePositionXZ.x - 1.05f,
+                hole.TeePositionXZ.y - 1.75f,
+                2.10f,
+                3.90f);
+            _lastFairwayRevision = FairwayContour.Revision;
+            ClearCache();
+        }
+
         public void ClearCache()
         {
             _chunkCache.Clear();
@@ -120,6 +135,20 @@ namespace DiscGolfTour
             if (!grassMaterial.enableInstancing)
             {
                 grassMaterial.enableInstancing = true;
+            }
+
+            if (!Application.isPlaying)
+            {
+                ThrowTestController ctrl = FindAnyObjectByType<ThrowTestController>();
+                if (ctrl != null && FairwayContour.ActiveHoleIndex != ctrl.ActiveHoleIndex)
+                {
+                    FairwayContour.SetActiveHole(ctrl.ActiveHoleIndex, forceRebuild: true);
+                }
+            }
+
+            if (_lastFairwayRevision != FairwayContour.Revision)
+            {
+                ApplyActiveHoleLayout();
             }
 
             FairwayContour.EnsureGlobalShaderMap();
@@ -395,6 +424,15 @@ namespace DiscGolfTour
 
                     SampleGround(x, z, activeTerrain, hasTerrain, terrainPos, terrainSize, flatGroundY, out float y, out Vector3 groundNormal);
                     FairwayContour.FairwaySample fwSample = FairwayContour.EvaluatePointFast(x, z);
+                    float waterSd = fwSample.WaterSignedDistance;
+                    if (waterSd > -0.72f)
+                    {
+                        continue;
+                    }
+
+                    float shoreScale = FairwayContour.HasWater
+                        ? Mathf.SmoothStep(-0.72f, -1.55f, waterSd)
+                        : 1f;
                     float sd = fwSample.SignedDistance;
 
                     float yawDeg = Hash01(h2) * 360f;
@@ -407,7 +445,7 @@ namespace DiscGolfTour
 
                         float greenScale = fwSample.DistToBasketM <= FairwayContour.Circle1RadiusM ? 0.78f : 1.0f;
                         float widthScale = Mathf.Lerp(0.85f, 1.15f, Hash01(h3));
-                        float heightScale = Mathf.Lerp(0.80f, 1.12f, Hash01(h4)) * padScale * greenScale;
+                        float heightScale = Mathf.Lerp(0.80f, 1.12f, Hash01(h4)) * padScale * greenScale * shoreScale;
                         Vector3 scale = new Vector3(widthScale, heightScale, widthScale);
                         _scratchFairway.Add(Matrix4x4.TRS(new Vector3(x, y, z), rot, scale));
                     }
@@ -424,7 +462,7 @@ namespace DiscGolfTour
                         float collarScale = Mathf.Lerp(0.48f, 1.0f, collarT);
                         float clump = Mathf.PerlinNoise(x * 0.24f + 37.1f, z * 0.24f - 19.4f);
                         float widthScale = Mathf.Lerp(0.95f, 1.35f, Hash01(h3));
-                        float heightScale = Mathf.Lerp(0.85f, 1.48f, clump * 0.65f + Hash01(h4) * 0.35f) * collarScale * padScale;
+                        float heightScale = Mathf.Lerp(0.85f, 1.48f, clump * 0.65f + Hash01(h4) * 0.35f) * collarScale * padScale * shoreScale;
                         Vector3 scale = new Vector3(widthScale, heightScale, widthScale);
                         _scratchRough.Add(Matrix4x4.TRS(new Vector3(x, y, z), rot, scale));
                     }

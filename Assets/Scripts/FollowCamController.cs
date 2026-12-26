@@ -59,6 +59,12 @@ namespace DiscGolfTour
                 : _fallbackDirection;
 
             Vector3 camPos = discPosition - (lineDir * followDistance) + (Vector3.up * verticalOffset);
+            Terrain activeTerrain = Terrain.activeTerrain;
+            if (activeTerrain != null)
+            {
+                float terrainY = activeTerrain.SampleHeight(new Vector3(camPos.x, 0f, camPos.z)) + activeTerrain.GetPosition().y;
+                camPos.y = Mathf.Max(camPos.y, terrainY + 0.35f);
+            }
             transform.position = camPos;
             transform.LookAt(discPosition);
         }
